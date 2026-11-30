@@ -98,7 +98,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
       </div>
       <ol class="small steps" id="join-steps"></ol>
       <pre id="join-cmd"></pre>
-      <div class="row"><button id="copy-join" class="primary">Copy command</button></div>
+      <div class="row"><button id="copy-join" class="primary">Copy command</button><button id="join-reveal">Show token</button></div>
       <div class="small muted" id="join-after" style="margin-top:8px"></div>
       <div class="small muted" style="margin-top:8px"><b>Updating a device you already added:</b> click <b>Update</b> on its card, or paste this command on it again.</div>
       <div class="small muted">Wired and Wi-Fi devices on the same network appear automatically. If a device
@@ -181,7 +181,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const gb = (b) => b ? (b / 2**30).toFixed(1) + " GB" : "—";
-let owuiReveal = false;
+let owuiReveal = false, joinReveal = false;
 let token = ""; try { token = localStorage.getItem("multillm-token") || ""; } catch {}
 let state = null, splitPick = new Set(), splitPickInit = false, chat = [], busy = false;
 const routeModel = {};
@@ -208,7 +208,7 @@ const JOIN_STEPS = {
 };
 document.querySelectorAll(".os-btn").forEach(b => b.onclick = () => { joinOS = b.dataset.os; render(); });
 
-document.getElementById("copy-join").onclick = () => copyText($("join-cmd").textContent, "Copied");
+document.getElementById("copy-join").onclick = () => copyText(joinCommand(joinOS), "Copied");  // always the real token
 
 function toast(msg, ms = 4000) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms); }
 
@@ -389,7 +389,10 @@ function render() {
   for (const [id, v] of [["owui-url", owui.url], ["owui-key", shown(owui.key)], ["owui-docker", `http://host.docker.internal:${state.port}/v1`], ["owui-curl", shown(owui.curl)]])
     if ($(id).textContent !== v && !selectionIn($(id))) $(id).textContent = v;
   const cmd = joinCommand(joinOS);
-  if ($("join-cmd").textContent !== cmd && !selectionIn($("join-cmd"))) $("join-cmd").textContent = cmd;
+  // The token stays hidden on screen until "Show token"; Copy command always copies the real one.
+  const cmdShown = joinReveal || !state.token ? cmd : cmd.split(state.token).join("•".repeat(16));
+  $("join-reveal").textContent = joinReveal ? "Hide token" : "Show token";
+  if ($("join-cmd").textContent !== cmdShown && !selectionIn($("join-cmd"))) $("join-cmd").textContent = cmdShown;
   $("join-steps").innerHTML = JOIN_STEPS[joinOS].map(x => `<li>${x}</li>`).join("");
   $("join-after").innerHTML = joinOS === "docker"
     ? "It appears in <b>Devices</b> about a minute after the app starts (it installs itself on first start). To remove it, delete the app in TrueNAS."
@@ -475,6 +478,7 @@ document.addEventListener("click", (e) => {
   }
   if (t.dataset.copyText) copyText(t.dataset.copyText, "Copied");
   if (t.id === "owui-reveal") { owuiReveal = !owuiReveal; render(); }
+  if (t.id === "join-reveal") { joinReveal = !joinReveal; render(); }
   if (t.dataset.copyOwui && window.OWUI) copyText(window.OWUI[t.dataset.copyOwui], "Copied. Paste it into Open WebUI");
   if (t.dataset.copyUpdate) copyText(joinCommand(t.dataset.copyUpdate), "Copied. Paste it into a terminal on that device");
   if (t.dataset.update) act("/api/node/update", { node: t.dataset.update }, "Updating… the device restarts in a few seconds");
