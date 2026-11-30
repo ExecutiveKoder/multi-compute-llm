@@ -402,7 +402,7 @@ class Coordinator:
         """RAM a machine should keep for its owner: 10% of total, at least 3 GB."""
         return max(3 * 1024, (system.get("ram_total", 0) / 2**20) * 0.10)
 
-    SLOTS = 2          # conversation + background jobs (see start_split)
+    SLOTS = 4          # conversations + one slot kept for background jobs (see start_split, proxy)
     UBATCH = 1024      # prompt tokens per trip through the chain (llama.cpp's default is 512)
     GPU_RESERVE_MIB = 1536       # kept free on a discrete GPU at load time (see place())
     GPU_LOW_MIB = 512            # less than this free on a GPU holding layers = someone else needs it
@@ -993,6 +993,23 @@ class Coordinator:
 
         threading.Thread(target=run, daemon=True).start()
 
+    @classmethod
+    def route_slot(cls, raw: bytes) -> bytes:
+        """Send chat apps' background jobs (Open WebUI's title, tags, follow-up and autocomplete prompts,
+        which start with "### Task:" and carry no tools) to the last slot. Otherwise one can land in the
+        slot holding a conversation's snapshot and overwrite it, and the next message re-reads the whole
+        chat, including the ~7,000 tokens of tool descriptions Open WebUI sends."""
+        try:
+            body = json.loads(raw)
+            messages = body.get("messages") or []
+            first = next((m.get("content") for m in messages if m.get("role") == "user"), "")
+            if not body.get("tools") and isinstance(first, str) and first.lstrip().startswith("### Task:"):
+                body["id_slot"] = cls.SLOTS - 1
+                return json.dumps(body).encode()
+        except (ValueError, AttributeError):
+            pass
+        return raw
+
     def log_request(self, path: str, raw: bytes, agent: str) -> None:
         """What each API request contained (sizes and shape, not the full text): logs/requests.jsonl,
         last 200. It shows why a chat app is slow, e.g. a huge system prompt or tool list it adds."""
@@ -1543,7 +1560,8 @@ class Coordinator:
                         headers = {"Content-Type": "application/json"}
                         if backend["auth"]:
                             headers["Authorization"] = f"Bearer {backend['auth']}"
-                        conn.request("POST", self.path, body=raw, headers=headers)
+                        body = coord.route_slot(raw) if backend["kind"] == "split" else raw
+                        conn.request("POST", self.path, body=body, headers=headers)
                         response = conn.getresponse()
                     except OSError as error:
                         last_error = f"{backend['name']}: {error}"
