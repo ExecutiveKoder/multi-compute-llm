@@ -18,6 +18,30 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
+
+def _hide_helper_windows() -> None:
+    """On Windows, a background agent (pythonw, no console) gets a new Command Prompt window popping up
+    for every console program it runs: nvidia-smi, powershell, taskkill, llama.cpp itself. Start them
+    all without a window. In a visible terminal (the installer), keep their output there as usual."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        if ctypes.windll.kernel32.GetConsoleWindow():
+            return  # running in a console: children share it, nothing pops up
+    except Exception:
+        pass
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    original = subprocess.Popen.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | no_window
+        original(self, *args, **kwargs)
+    subprocess.Popen.__init__ = init
+
+
+_hide_helper_windows()
+
 VERSION = "0.2.0"
 PROTO = "multillm/1"
 
