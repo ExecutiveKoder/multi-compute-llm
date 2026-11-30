@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote, urlparse
 
 from . import gguf, hw, runtime
 from .agent import Agent, Proc
-from .common import (AGENT_PORT, COORD_PORT, DISCOVERY_PORT, HOME, MODELS, PROTO, SPLIT_PORT,
+from .common import (LOGS, AGENT_PORT, COORD_PORT, DISCOVERY_PORT, HOME, MODELS, PROTO, SPLIT_PORT,
                      VERSION, JSONHandler, cluster_id, download, ensure_dirs, every, http_json,
                      config, interfaces, lan_ip, link_rank, now, save_config, tcp_open)
 
@@ -990,6 +990,24 @@ class Coordinator:
 
         threading.Thread(target=run, daemon=True).start()
 
+    def log_request(self, path: str, raw: bytes, agent: str) -> None:
+        """What each API request contained (sizes and shape, not the full text): logs/requests.jsonl,
+        last 200. It shows why a chat app is slow, e.g. a huge system prompt or tool list it adds."""
+        try:
+            body = json.loads(raw)
+            messages = body.get("messages") or []
+            entry = {"at": time.strftime("%H:%M:%S"), "path": path, "client": agent[:60],
+                     "chars": len(raw), "stream": body.get("stream"), "max_tokens": body.get("max_tokens"),
+                     "tools": len(body.get("tools") or []),
+                     "messages": [{"role": m.get("role"), "chars": len(json.dumps(m.get("content", ""))),
+                                   "start": (m.get("content") if isinstance(m.get("content"), str)
+                                             else json.dumps(m.get("content")))[:160]} for m in messages]}
+            log = LOGS / "requests.jsonl"
+            lines = log.read_text().splitlines()[-199:] if log.exists() else []
+            log.write_text("\n".join(lines + [json.dumps(entry)]) + "\n")
+        except Exception:
+            pass
+
     def healthy_workers(self, endpoints: dict[str, str], info: dict) -> dict[str, str]:
         """An open port isn't enough: a worker can accept the connection and then hang up, which kills
         the whole load in its first second. Do the real llama.cpp handshake with each worker (all at
@@ -1496,6 +1514,7 @@ class Coordinator:
                     model = json.loads(raw).get("model")
                 except (ValueError, AttributeError):
                     model = None
+                coord.log_request(self.path, raw, self.headers.get("User-Agent", ""))
                 coord.last_request = now()
                 candidates = coord.pick(model)
                 # A model that's loading or reloading (a rebalance, a recovery): wait for it instead of
