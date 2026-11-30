@@ -161,6 +161,25 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
         A message sent while a model is still loading waits for it, so the first reply can take a couple of minutes.</div>
       <details style="margin-top:6px"><summary class="small">Test it from a terminal</summary><pre id="owui-curl" class="small"></pre>
         <button data-copy-owui="curl">Copy</button></details>
+      <details id="searx-box" style="margin-top:6px"><summary class="small"><b>Add free web search (SearXNG)</b></summary>
+        <div class="small muted" style="margin:6px 0">SearXNG is a free, private search engine you run yourself: no API key, no limits. Open WebUI uses it to search the web.</div>
+        <ol class="small steps">
+          <li><b>Run SearXNG</b> somewhere always on. On Proxmox, a small LXC (Debian, 1 core, 1 GB RAM, 4 GB disk) is ideal:
+            the <a href="https://community-scripts.org" target="_blank">community-scripts.org</a> <b>SearXNG</b> script sets one up with one command.
+            Or with Docker anywhere:<pre class="small">docker run -d --name searxng --restart unless-stopped -p 8080:8080 -v searxng:/etc/searxng searxng/searxng</pre></li>
+          <li><b>Turn on JSON results</b> (Open WebUI needs them): in SearXNG's <code>settings.yml</code>, under <code>search:</code> → <code>formats:</code>, add <code>- json</code>, then restart it. With Docker:
+            <pre class="small">docker exec searxng sh -c "sed -i '/^  formats:/a\    - json' /etc/searxng/settings.yml" &amp;&amp; docker restart searxng</pre></li>
+          <li><b>Check it</b> from here: enter its address and click Test.
+            <form class="row" id="searx-form" style="margin-top:4px"><input id="searx-url" class="grow" placeholder="http://192.168.1.50:8080"><button class="primary">Test</button></form>
+            <div id="searx-result" style="margin-top:4px"></div></li>
+          <li><b>In Open WebUI:</b> your name → <b>Admin Panel</b> → <b>Settings</b> → <b>Web Search</b>:
+            <b>Web Search</b> on · <b>Web Search Engine</b>: <code>searxng</code> · <b>Search Result Count</b>: <code>3</code> · <b>Bypass Embedding and Retrieval</b>: off · and this <b>Searxng Query URL</b>:
+            <div class="kv"><code id="searx-query"></code><button id="searx-copy">Copy</button></div> Then <b>Save</b>.</li>
+          <li><b>Use it:</b> per message, click <b>+</b> (or 🌐) in the message box and turn on <b>Web Search</b>. To let the model search by itself:
+            <b>Workspace</b> → <b>Models</b> → edit the model → tick <b>Web Search</b> under Capabilities, and set <b>Function Calling</b> to <b>Native</b> under Advanced Params.</li>
+        </ol>
+        <div class="small muted">Searching adds the results to the prompt, so messages that search take roughly 10–20 s longer on a split model. Keep the result count at 3.</div>
+      </details>
     </section>
     <section class="chat">
       <h2>Chat</h2>
@@ -388,6 +407,13 @@ function render() {
   $("owui-reveal").textContent = owuiReveal ? "Hide" : "Reveal";
   for (const [id, v] of [["owui-url", owui.url], ["owui-key", shown(owui.key)], ["owui-docker", `http://host.docker.internal:${state.port}/v1`], ["owui-curl", shown(owui.curl)]])
     if ($(id).textContent !== v && !selectionIn($(id))) $(id).textContent = v;
+  const sx = state.searxng;
+  const sxUrl = (sx && sx.url) || "http://SEARXNG-IP:8080";
+  if ($("searx-query").textContent !== `${sxUrl}/search?q=<query>`) $("searx-query").textContent = `${sxUrl}/search?q=<query>`;
+  if (sx && sx.url && !$("searx-url").value && document.activeElement !== $("searx-url")) $("searx-url").value = sx.url;
+  setHTML("searx-result", !sx || sx.ok === undefined ? "" : sx.ok
+    ? `<span class="chip good">works</span> <span class="small">${sx.results} results for a test search${sx.failed_engines && sx.failed_engines.length ? ` (not answering: ${sx.failed_engines.map(esc).join(", ")})` : ""}. Use the Query URL below.</span>`
+    : `<div class="small err">${esc(sx.error)}</div>`);
   const cmd = joinCommand(joinOS);
   // The token stays hidden on screen until "Show token"; Copy command always copies the real one.
   const cmdShown = joinReveal || !state.token ? cmd : cmd.split(state.token).join("•".repeat(16));
@@ -479,6 +505,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.copyText) copyText(t.dataset.copyText, "Copied");
   if (t.id === "owui-reveal") { owuiReveal = !owuiReveal; render(); }
   if (t.id === "join-reveal") { joinReveal = !joinReveal; render(); }
+  if (t.id === "searx-copy") copyText($("searx-query").textContent, "Copied. Paste it into Open WebUI's Searxng Query URL");
   if (t.dataset.copyOwui && window.OWUI) copyText(window.OWUI[t.dataset.copyOwui], "Copied. Paste it into Open WebUI");
   if (t.dataset.copyUpdate) copyText(joinCommand(t.dataset.copyUpdate), "Copied. Paste it into a terminal on that device");
   if (t.dataset.update) act("/api/node/update", { node: t.dataset.update }, "Updating… the device restarts in a few seconds");
@@ -493,6 +520,7 @@ $("split-start").onclick = () => {
       mode === "auto" ? "Choosing where to run it…" : "Sending layers to the devices…");
 };
 $("split-mode").value = savedMode;
+$("searx-form").onsubmit = (e) => { e.preventDefault(); toast("Testing SearXNG…"); act("/api/searxng", { url: $("searx-url").value.trim() }); };
 $("split-mode").onchange = () => { try { localStorage.setItem("multillm-run-mode", $("split-mode").value); } catch {} };
 $("split-stop").onclick = () => act("/api/run/stop", {});
 

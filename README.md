@@ -212,6 +212,21 @@ curl http://<coordinator-ip>:8700/v1/chat/completions \
 
 ---
 
+### Free web search (SearXNG)
+
+Open WebUI can search the web through [SearXNG](https://github.com/searxng/searxng), a free, private
+search engine you run yourself (no API key, no limits). The dashboard's **Use with Open WebUI → Add free
+web search** section walks through it and has a **Test** button that checks your SearXNG works and fills
+in the exact Query URL. In short:
+
+1. Run SearXNG: on Proxmox, the community-scripts.org SearXNG LXC; or
+   `docker run -d --name searxng --restart unless-stopped -p 8080:8080 -v searxng:/etc/searxng searxng/searxng`.
+2. Add `- json` under `search:` → `formats:` in its `settings.yml` and restart it.
+3. Open WebUI → Admin Panel → Settings → Web Search: engine `searxng`, Query URL
+   `http://<searxng-ip>:8080/search?q=<query>`, result count `3`.
+
+---
+
 ## How fast is it?
 
 Speed depends on **how many machines are in the chain** and **how slow the slowest one is**. A split

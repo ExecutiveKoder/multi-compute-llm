@@ -9,6 +9,7 @@ import re
 import socket
 import threading
 import time
+import urllib.error
 import sys
 import subprocess
 from http.server import ThreadingHTTPServer
@@ -1010,6 +1011,37 @@ class Coordinator:
             pass
         return raw
 
+    def test_searxng(self, url: str) -> None:
+        """Check a SearXNG server works for Open WebUI (it needs JSON results) and remember its address
+        for the dashboard's setup steps. The result is shown on the dashboard, never raised."""
+        url = url.strip().rstrip("/")
+        if url and "://" not in url:
+            url = "http://" + url
+        url = url.removesuffix("/search")
+        result = {"url": url, "checked": now()}
+        if not url:
+            self.searxng = None
+            save_config(searxng_url=None)
+            return
+        try:
+            import urllib.parse
+            import urllib.request
+            with urllib.request.urlopen(f"{url}/search?q=open+webui&format=json", timeout=15) as response:
+                data = json.loads(response.read())
+            result.update(ok=True, results=len(data.get("results") or []),
+                          failed_engines=[e[0] if isinstance(e, list) else e for e in data.get("unresponsive_engines") or []])
+        except urllib.error.HTTPError as error:
+            result.update(ok=False, error=("SearXNG answered, but JSON results are switched off (403). Add json "
+                                           "to search → formats in its settings.yml and restart it." if error.code == 403
+                                           else f"SearXNG answered with an error: {error.code} {error.reason}"))
+        except ValueError:
+            result.update(ok=False, error="That address answered, but not with SearXNG's JSON results. Check the "
+                                          "address and that json is in search → formats in settings.yml.")
+        except Exception as error:
+            result.update(ok=False, error=f"Can't reach SearXNG at {url}: {error}")
+        self.searxng = result
+        save_config(searxng_url=url)
+
     def log_request(self, path: str, raw: bytes, agent: str) -> None:
         """What each API request contained (sizes and shape, not the full text): logs/requests.jsonl,
         last 200. It shows why a chat app is slow, e.g. a huge system prompt or tool list it adds."""
@@ -1337,6 +1369,7 @@ class Coordinator:
             "backends": [{k: v for k, v in b.items() if k != "auth"} | {"inflight": self.inflight.get(b["key"], 0)}
                          for b in self.backends()],
             "requests_served": self.requests_served,
+            "searxng": getattr(self, "searxng", None) or ({"url": config().get("searxng_url")} if config().get("searxng_url") else None),
         }
         if reveal:
             data["token"] = self.token
@@ -1514,6 +1547,8 @@ class Coordinator:
                                 raise RuntimeError("This device's Multi-Compute LLM is too old to update itself. Run the "
                                                    "join command from 'Add a device' on it once.") from None
                             raise
+                    elif path == "/api/searxng":
+                        coord.test_searxng(str(body.get("url") or ""))
                     elif path == "/api/node/rename":
                         coord.rename(str(body.get("node")), str(body.get("name") or ""))
                     elif path in ("/api/node/pause", "/api/node/resume"):
