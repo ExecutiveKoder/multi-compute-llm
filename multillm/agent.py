@@ -10,6 +10,7 @@ It does three jobs:
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -24,17 +25,39 @@ from .common import (config, save_config, AGENT_PORT, DISCOVERY_PORT, LOGS, MODE
                      every, http_json, interface_details, interfaces, lan_ip, node_id, tcp_open)
 
 
+def pid_alive(pid: int) -> bool:
+    """A process with this pid exists and isn't a zombie."""
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        return open(f"/proc/{pid}/stat").read().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return True  # no /proc (macOS): kill(0) succeeding is enough
+
+
 class Proc:
     """A supervised child process with a log file."""
 
     def __init__(self, name: str):
         self.name = name
         self.process: subprocess.Popen | None = None
+        self.adopted: int | None = None  # pid of a process started by an earlier coordinator, taken over
         self.log = LOGS / f"{name}.log"
 
     @property
     def running(self) -> bool:
-        return self.process is not None and self.process.poll() is None
+        if self.process is not None:
+            return self.process.poll() is None
+        return self.adopted is not None and pid_alive(self.adopted)
+
+    @property
+    def pid(self) -> int | None:
+        return self.process.pid if self.process is not None else self.adopted
+
+    def adopt(self, pid: int) -> None:
+        self.process, self.adopted = None, pid
 
     def start(self, command: list[str]) -> None:
         self.stop()
@@ -49,14 +72,26 @@ class Proc:
                                         stdin=subprocess.DEVNULL)
 
     def stop(self) -> None:
-        if self.running:
+        if self.process is not None and self.process.poll() is None:
             self.process.terminate()
             try:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
-        self.process = None
+        elif self.adopted is not None and pid_alive(self.adopted):
+            import signal
+            try:
+                os.kill(self.adopted, signal.SIGTERM)
+                for _ in range(50):
+                    if not pid_alive(self.adopted):
+                        break
+                    time.sleep(0.1)
+                else:
+                    os.kill(self.adopted, signal.SIGKILL)
+            except OSError:
+                pass
+        self.process, self.adopted = None, None
 
     def prev_tail(self, lines: int = 25) -> str:
         try:
@@ -485,9 +520,10 @@ class Agent:
         except Exception as error:
             print(f"[agent] llama.cpp worker won't start: {error}", flush=True)
 
-    def shutdown(self) -> None:
+    def shutdown(self, keep_rpc: bool = False) -> None:
         self.stop_event.set()
-        self.rpc.stop()
+        if not keep_rpc:  # kept when the coordinator hands a running model to its next start
+            self.rpc.stop()
         self.serve.stop()
         if hasattr(self, "httpd"):
             self.httpd.shutdown()

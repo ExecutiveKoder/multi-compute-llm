@@ -183,8 +183,10 @@ Good to know:
   minutes for large models. Later loads read them from each device's own disk.
 - Pressing **Start** again with the same settings does nothing. It won't reload a model that's
   already running.
-- If the coordinator restarts (an update, a reboot), it brings the last model back by itself.
-  **Stop** clears that.
+- If the coordinator restarts (an update, a crash, `systemctl restart`), the model keeps running and
+  the coordinator takes it over again within about a second: no reload. After a full reboot of the
+  coordinator, it reloads the last model by itself. **Stop** clears that, and
+  `service stop --coordinator` stops the model too.
 
 ---
 

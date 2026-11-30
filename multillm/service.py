@@ -197,7 +197,7 @@ WorkingDirectory={CODE_DIR}
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=5
-KillMode=control-group
+{'KillMode=process' if role == 'coordinator' else 'KillMode=control-group'}
 
 [Install]
 WantedBy={'multi-user.target' if system else 'default.target'}
@@ -215,9 +215,13 @@ WantedBy={'multi-user.target' if system else 'default.target'}
         _sh(ctl + ["start", unit])
     elif action == "stop":
         _sh(ctl + ["stop", unit])
+        if role == "coordinator":
+            _stop_left_running()
         return "Stopped. It starts again at next boot (use `service uninstall` to stop that)."
     elif action == "uninstall":
         _sh(ctl + ["disable", "--now", unit], check=False)
+        if role == "coordinator":
+            _stop_left_running()
         (folder / unit).unlink(missing_ok=True)
         _sh(ctl + ["daemon-reload"], check=False)
     elif action == "status":
@@ -225,6 +229,14 @@ WantedBy={'multi-user.target' if system else 'default.target'}
         enabled = _sh(ctl + ["is-enabled", unit], check=False).stdout.strip()
         return f"{active} (start at boot: {enabled}). Logs: journalctl {'--user ' if not system else ''}-u {unit} -f"
     return ""
+
+
+def _stop_left_running() -> None:
+    """The coordinator's model server outlives a restart on purpose (KillMode=process), so a deliberate
+    stop has to end it, and the coordinator's own CPU worker, explicitly."""
+    (HOME / "running.json").unlink(missing_ok=True)
+    _sh(["pkill", "-f", r"\.multillm/llama/.*/llama-server"], check=False)
+    _sh(["pkill", "-f", r"\.multillm/llama/.*/ggml-rpc-server --host 127\.0\.0\.1"], check=False)
 
 
 # ---------------------------------------------------------------- Windows (Task Scheduler)

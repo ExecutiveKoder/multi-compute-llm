@@ -9,6 +9,8 @@ import re
 import socket
 import threading
 import time
+import sys
+import subprocess
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
@@ -1538,6 +1540,13 @@ class Coordinator:
     def start(self) -> None:
         ensure_dirs()
         runtime.version_cached = runtime.version()
+        if not self.take_over():
+            # A model server left by a coordinator that crashed (no handoff note) would hold the port and
+            # block the reload; nobody knows its layout, so end it and let the normal restart bring it back.
+            if sys.platform.startswith("linux") and tcp_open("127.0.0.1", SPLIT_PORT, 0.5):
+                subprocess.run(["pkill", "-f", r"\.multillm/llama/.*/llama-server"], capture_output=True)
+                subprocess.run(["pkill", "-f", r"\.multillm/llama/.*/ggml-rpc-server --host 127\.0\.0\.1"],
+                               capture_output=True)
         self.resume_pulls()
         if self.agent:
             self.agent.start()
@@ -1553,9 +1562,53 @@ class Coordinator:
         threading.Timer(60, self.resume_last_run).start()
         every(4, self.poll, self.stop_event)
 
+    HANDOFF = HOME / "running.json"
+
     def shutdown(self) -> None:
+        """On a restart (update, crash recovery, `systemctl restart`), leave a ready model server running
+        and note what it is, so the next start takes it over instead of reloading for minutes.
+        `service stop` stops the model server itself (see service.py)."""
         self.stop_event.set()
-        self.split.stop()
+        info = self.split_info
+        keep = info.get("state") == "ready" and self.split.running
+        if keep:
+            local_rpc = self.agent.rpc.pid if (self.agent and self.agent.rpc.running) else None
+            try:
+                self.HANDOFF.write_text(json.dumps({
+                    "split_pid": self.split.pid, "local_rpc_pid": local_rpc, "at": now(),
+                    "split_info": {k: v for k, v in info.items() if k != "log"}, "run_info": self.run_info}))
+            except OSError:
+                keep = False
+        if not keep:
+            self.split.stop()
         if self.agent:
-            self.agent.shutdown()
+            self.agent.shutdown(keep_rpc=keep)
         self.httpd.shutdown()
+
+    def take_over(self) -> bool:
+        """Adopt the model server an earlier coordinator left running, if it's still alive and healthy."""
+        from .agent import pid_alive
+        try:
+            saved = json.loads(self.HANDOFF.read_text())
+        except (OSError, ValueError):
+            return False
+        self.HANDOFF.unlink(missing_ok=True)  # one chance only: never adopt something stale later
+        pid = saved.get("split_pid")
+        try:
+            alive = bool(pid) and pid_alive(pid) and "llama-server" in open(f"/proc/{pid}/cmdline").read()
+        except OSError:
+            alive = bool(pid) and pid_alive(pid)
+        if not alive:
+            return False
+        try:
+            http_json("GET", f"http://127.0.0.1:{SPLIT_PORT}/health", timeout=3)
+        except Exception:
+            return False
+        self.split.adopt(pid)
+        if self.agent and saved.get("local_rpc_pid") and pid_alive(saved["local_rpc_pid"]):
+            self.agent.rpc.adopt(saved["local_rpc_pid"])
+        self.split_info = {**saved.get("split_info", {}), "state": "ready"}
+        self.run_info = saved.get("run_info") or {"mode": "split"}
+        self.event(f"Took over the running {self.split_info.get('model', 'model')} after the coordinator "
+                   "restarted: no reload needed")
+        return True
