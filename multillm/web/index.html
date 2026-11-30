@@ -69,6 +69,9 @@ ol.steps { margin: 0 0 6px; padding-left: 20px; } ol.steps li { margin: 3px 0; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   .link-btn { background: none; border: none; padding: 0 4px; color: var(--muted, #888); cursor: pointer; font-size: 14px; }
   .link-btn:hover { color: inherit; }
+  .kv { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .kv > span { width: 56px; flex: none; }
+  .kv > code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
 </style>
 </head>
 <body>
@@ -138,6 +141,26 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
       </div>
       <div id="split-status" class="small" style="margin-top:8px"></div>
       <details id="events-box" style="margin-top:10px"><summary>Recent events</summary><div id="events" class="small muted"></div></details>
+    </section>
+    <section>
+      <h2>Use with Open WebUI</h2>
+      <div class="small muted" style="margin-bottom:8px">Any running model shows up in <a href="https://github.com/open-webui/open-webui" target="_blank">Open WebUI</a>
+        (or any app with an "OpenAI-compatible" connection). Set it up once:</div>
+      <ol class="small steps">
+        <li>In Open WebUI, click your name (bottom left) → <b>Admin Panel</b> → <b>Settings</b> → <b>Connections</b>.</li>
+        <li>Under <b>OpenAI API</b>, click <b>+</b> (Add Connection).</li>
+        <li>Paste these two values, then click <b>Save</b>:</li>
+      </ol>
+      <div class="kv"><span class="small muted">URL</span><code id="owui-url"></code><button data-copy-owui="url">Copy</button></div>
+      <div class="kv"><span class="small muted">API key</span><code id="owui-key"></code><button data-copy-owui="key">Copy</button></div>
+      <ol class="small steps" start="4">
+        <li>Start a model here (<b>Run a model</b> → <b>Start</b>). It appears in Open WebUI's model picker (top left of a new chat) under the same name.</li>
+      </ol>
+      <div class="small muted" style="margin-top:6px"><b>Open WebUI runs in Docker on this same machine?</b> Use <code id="owui-docker"></code> as the URL instead.
+        <b>Nothing in the model list?</b> Check a model shows <b>ready</b> here, then in Open WebUI click the <b>↻</b> next to the connection, or reload the page.
+        A message sent while a model is still loading waits for it, so the first reply can take a couple of minutes.</div>
+      <details style="margin-top:6px"><summary class="small">Test it from a terminal</summary><pre id="owui-curl" class="small"></pre>
+        <button data-copy-owui="curl">Copy</button></details>
     </section>
     <section class="chat">
       <h2>Chat</h2>
@@ -356,6 +379,11 @@ function render() {
 
   const addr = state.addresses[0] || "THIS-COMPUTER-IP";
   const base = `http://${addr}:${state.port}`, tok = state.token || "<token>";
+  const owui = { url: `${base}/v1`, key: tok,
+    curl: `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \\\n  -d '{"model": "${state.backends[0] ? state.backends[0].model : "MODEL-NAME"}", "messages": [{"role": "user", "content": "Hello!"}]}'` };
+  window.OWUI = owui;
+  for (const [id, v] of [["owui-url", owui.url], ["owui-key", owui.key], ["owui-docker", `http://host.docker.internal:${state.port}/v1`], ["owui-curl", owui.curl]])
+    if ($(id).textContent !== v && !selectionIn($(id))) $(id).textContent = v;
   const cmd = joinCommand(joinOS);
   if ($("join-cmd").textContent !== cmd && !selectionIn($("join-cmd"))) $("join-cmd").textContent = cmd;
   $("join-steps").innerHTML = JOIN_STEPS[joinOS].map(x => `<li>${x}</li>`).join("");
@@ -442,6 +470,7 @@ document.addEventListener("click", (e) => {
     if (name !== null) act("/api/node/rename", { node: t.dataset.rename, name: name.trim() }, name.trim() ? "Renamed" : "Back to its own name");
   }
   if (t.dataset.copyText) copyText(t.dataset.copyText, "Copied");
+  if (t.dataset.copyOwui && window.OWUI) copyText(window.OWUI[t.dataset.copyOwui], "Copied. Paste it into Open WebUI");
   if (t.dataset.copyUpdate) copyText(joinCommand(t.dataset.copyUpdate), "Copied. Paste it into a terminal on that device");
   if (t.dataset.update) act("/api/node/update", { node: t.dataset.update }, "Updating… the device restarts in a few seconds");
   if (t.dataset.resume) act("/api/node/resume", { node: t.dataset.resume }, "Resumed");
