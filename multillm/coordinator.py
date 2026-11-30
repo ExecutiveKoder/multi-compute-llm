@@ -593,6 +593,47 @@ class Coordinator:
                 return Path(m["path"])
         raise RuntimeError(f"model {name} not found in {', '.join(map(str, self.models_dirs))}")
 
+    @staticmethod
+    def resolve_model_url(text: str) -> list[str]:
+        """Turn what people paste into direct .gguf download links. Accepts a direct link, a Hugging Face
+        file page (/blob/), or a repository with a quantization the way Ollama names them:
+        `ollama run hf.co/owner/repo:Q4_K_M`, `hf.co/owner/repo:Q4_K_M`, `huggingface.co/owner/repo`
+        (Q4_K_M when none is given). A model split into several files returns all its parts."""
+        text = text.strip()
+        for prefix in ("ollama run ", "ollama pull "):
+            if text.lower().startswith(prefix):
+                text = text[len(prefix):].strip()
+        if text.startswith(("hf.co/", "huggingface.co/")):
+            text = "https://" + text
+        text = text.replace("://hf.co/", "://huggingface.co/")
+        if text.split("?")[0].endswith(".gguf"):
+            return [text.replace("/blob/", "/resolve/")]
+        m = re.match(r"https?://huggingface\.co/([^/\s]+)/([^/:\s]+)(?:/tree/[^:\s]*)?(?::(\S+))?/?$", text)
+        if not m:
+            raise RuntimeError("Paste a link to a .gguf file, or a Hugging Face model like "
+                               "hf.co/owner/repo:Q4_K_M (the same name Ollama uses).")
+        owner, repo, quant = m.group(1), m.group(2), (m.group(3) or "Q4_K_M")
+        try:
+            files = http_json("GET", f"https://huggingface.co/api/models/{owner}/{repo}/tree/main?recursive=true", timeout=30)
+        except Exception as error:
+            raise RuntimeError(f"Couldn't list {owner}/{repo} on Hugging Face: {error}") from None
+        token = re.compile(r"(?<![A-Za-z0-9])" + re.escape(quant) + r"(?![A-Za-z0-9_])", re.I)
+        ggufs = sorted(f["path"] for f in files if f.get("type") == "file" and ".gguf" in f["path"]
+                       and token.search(f["path"].rsplit("/", 1)[-1]) and "mmproj" not in f["path"].lower())
+        if not ggufs:
+            options = sorted({q.upper() for f in files for q in re.findall(r"(I?Q\d_[A-Z0-9_]+|Q\d_\d|F16|BF16)",
+                                                                             f.get("path", ""), re.I)})
+            raise RuntimeError(f"No {quant} file in {owner}/{repo}. Available: {', '.join(options) or 'none'}")
+        if any(re.search(r"\.part\dof\d$", g) for g in ggufs):
+            raise RuntimeError(f"{owner}/{repo} splits {quant} into .partXofY pieces, which have to be joined "
+                               "by hand. Pick a smaller quantization that comes as one file.")
+        return [f"https://huggingface.co/{owner}/{repo}/resolve/main/{g}" for g in ggufs]
+
+    def pull_any(self, text: str, name: str | None = None) -> list[str]:
+        """Start downloading everything `text` refers to (one file, or every part of a split model)."""
+        urls = self.resolve_model_url(text)
+        return [self.pull(u, name if len(urls) == 1 else None) for u in urls]
+
     def pull(self, url: str, name: str | None) -> str:
         name = name or unquote(urlparse(url).path.rsplit("/", 1)[-1]).split("?")[0]
         if not name.endswith(".gguf") or "/" in name:
@@ -1579,7 +1620,7 @@ class Coordinator:
                     elif path == "/api/rpc/stop":
                         coord.call(coord.node(str(body.get("node"))), "/rpc/stop")
                     elif path == "/api/models/pull":
-                        coord.pull(str(body.get("url", "")), body.get("name"))
+                        coord.pull_any(str(body.get("url", "")), body.get("name"))
                     else:
                         return self.error("not found", 404)
                 except Exception as error:

@@ -150,8 +150,12 @@ keep Termux open and the phone plugged in.
 ## 3. Download a model
 
 Models are GGUF files from [Hugging Face](https://huggingface.co/models?library=gguf). In the
-dashboard's **Models** box, paste the link to a `.gguf` file (the `/resolve/main/…` form) and click
-**Download**.
+dashboard's **Models** box, paste any of these and click **Download**:
+- a Hugging Face model with a quantization, the way Ollama names them:
+  `hf.co/owner/model-GGUF:Q4_K_M` (an `ollama run hf.co/…` command works too; Q4_K_M if none is given);
+- a link to a `.gguf` file (`/resolve/` or `/blob/`).
+
+Models split into several files download all their parts.
 - Models are stored on the coordinator only. Each worker receives and caches just its own share.
 - Interrupted downloads resume where they stopped.
 
