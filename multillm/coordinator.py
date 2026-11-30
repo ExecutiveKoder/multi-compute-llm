@@ -821,7 +821,10 @@ class Coordinator:
                     # every prompt (~0.5 GB over the network): off. Context checkpoints stay on: hybrid
                     # models (Qwen3-Next) need them to reuse a conversation at all; without them every
                     # message re-reads the whole chat.
-                    command += ["--cache-ram", "0", "--ctx-checkpoints", "4"]
+                    # Snapshot every 1024 tokens (llama.cpp's default is every 8192), so the part every
+                    # request shares, e.g. the ~7,000 tokens of tool descriptions Open WebUI sends with each
+                    # message, is reused instead of re-read for every new message or chat.
+                    command += ["--cache-ram", "0", "--ctx-checkpoints", "16", "--checkpoint-min-step", "1024"]
                 if alloc:
                     command += ["--device", ",".join(d["id"] for d in chosen)]
                     command += ["--tensor-split", ",".join(str(alloc[d["id"]]) for d in chosen)]
