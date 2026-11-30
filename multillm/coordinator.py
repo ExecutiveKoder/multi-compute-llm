@@ -402,6 +402,8 @@ class Coordinator:
         """RAM a machine should keep for its owner: 10% of total, at least 3 GB."""
         return max(3 * 1024, (system.get("ram_total", 0) / 2**20) * 0.10)
 
+    SLOTS = 2          # conversation + background jobs (see start_split)
+    UBATCH = 1024      # prompt tokens per trip through the chain (llama.cpp's default is 512)
     GPU_RESERVE_MIB = 1536       # kept free on a discrete GPU at load time (see place())
     GPU_LOW_MIB = 512            # less than this free on a GPU holding layers = someone else needs it
     IDLE_BEFORE_REBALANCE = 30   # seconds without requests before a non-urgent rebalance
@@ -803,17 +805,23 @@ class Coordinator:
                                        "\"Fastest\" for speed instead.")
 
                 command = [server, "--model", str(path), "--host", "127.0.0.1", "--port", str(SPLIT_PORT),
+                           # Two slots sharing one context pool (no extra memory): chat apps like Open WebUI send
+                           # background jobs (titles, tags, follow-ups) between messages; with one slot those
+                           # evict the conversation, and the next message re-reads the whole chat from scratch.
                            "--ctx-size", str(ctx), "--gpu-layers", "all", "--split-mode", "layer",
-                           "--parallel", "1", "--alias", path.stem]
+                           "--parallel", str(self.SLOTS), "--kv-unified", "--alias", path.stem,
+                           # Read prompts in bigger chunks: each chunk is a full trip through every machine.
+                           "--batch-size", "2048", "--ubatch-size", str(self.UBATCH)]
                 if endpoints:
                     command += ["--rpc", ",".join(endpoints)]
                     # By default llama.cpp ships host-resident weights (e.g. the token embeddings) to a
                     # device for every prompt batch. Over the network that's hundreds of MB per prompt.
                     command.append("--no-op-offload")
-                    # The server's prompt cache and context checkpoints copy the KV/state off the
-                    # devices into this machine's RAM after every prompt: ~0.5 GB over the network
-                    # per request for a 27B model. Recomputing a prompt is far cheaper.
-                    command += ["--cache-ram", "0", "--ctx-checkpoints", "0"]
+                    # The server's RAM prompt cache copies the whole KV cache off the devices after
+                    # every prompt (~0.5 GB over the network): off. Context checkpoints stay on: hybrid
+                    # models (Qwen3-Next) need them to reuse a conversation at all; without them every
+                    # message re-reads the whole chat.
+                    command += ["--cache-ram", "0", "--ctx-checkpoints", "4"]
                 if alloc:
                     command += ["--device", ",".join(d["id"] for d in chosen)]
                     command += ["--tensor-split", ",".join(str(alloc[d["id"]]) for d in chosen)]
