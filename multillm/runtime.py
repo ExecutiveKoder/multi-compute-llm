@@ -90,6 +90,14 @@ def list_devices(rpc: list[str] | None = None) -> list[dict]:
     ]
 
 
+def nvidia_smi() -> str | None:
+    candidates = [shutil.which("nvidia-smi")]
+    if IS_WINDOWS:
+        candidates += [r"C:\Windows\System32\nvidia-smi.exe",
+                       r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"]
+    return next((c for c in candidates if c and Path(c).exists()), None)
+
+
 def nvidia_cuda_version() -> tuple[int, int] | None:
     """Highest CUDA version the installed NVIDIA driver supports, or None if there's no NVIDIA GPU."""
     candidates = [shutil.which("nvidia-smi")]

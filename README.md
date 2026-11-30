@@ -255,6 +255,21 @@ Measured on a home cluster (gigabit Ethernet, one Mac on Wi-Fi):
 - every other device keeps its layers;
 - a device that keeps dropping sits out new loads for 10 minutes.
 
+**When you need a device's memory back** (you open a big app or a game on it):
+- each machine keeps a cushion when the model loads: 10% of RAM (at least 3 GB) on Macs and
+  CPU-only machines, 1.5 GB of video memory on NVIDIA GPUs, and 5 GB on the coordinator. Small swings
+  are absorbed without anything happening;
+- every agent reports its free memory live, including **video memory** on NVIDIA GPUs. If a device
+  stays below its cushion for about 30 seconds, **only the layers it can no longer hold** move to its
+  neighbours; every other device keeps its own;
+- that move waits for a quiet moment (30 seconds without requests) unless memory is critically low,
+  and never interrupts an answer;
+- a message sent during any reload **waits and is answered** when the model is back, instead of
+  failing. In a chat app it just looks like a slower first word.
+
+> llama.cpp can't move layers inside a running model, so any change of layout means a reload (about
+> 2 minutes for a 46 GB model, mostly from each device's own disk cache).
+
 ---
 
 ## Troubleshooting

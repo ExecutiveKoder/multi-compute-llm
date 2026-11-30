@@ -400,53 +400,109 @@ class Coordinator:
         """RAM a machine should keep for its owner: 10% of total, at least 3 GB."""
         return max(3 * 1024, (system.get("ram_total", 0) / 2**20) * 0.10)
 
+    GPU_RESERVE_MIB = 1536       # kept free on a discrete GPU at load time (see place())
+    GPU_LOW_MIB = 512            # less than this free on a GPU holding layers = someone else needs it
+    IDLE_BEFORE_REBALANCE = 30   # seconds without requests before a non-urgent rebalance
+
+    def node_pressure(self, node: Node) -> tuple[bool, bool, float]:
+        """(low, critical, what it could hold now in MiB on top of nothing) for a device in the split.
+        Macs and CPU boxes hold their layers in system RAM; a discrete GPU (NVIDIA) holds them in video
+        memory, so for those only video memory counts."""
+        system = node.status.get("system", {})
+        share = sum(d.get("share_mib", 0) for d in self.split_info.get("devices", []) if d.get("node") == node.id)
+        gpu_free = system.get("gpu_free_mib")
+        discrete = bool(node.status.get("devices")) and system.get("platform") != "darwin"
+        if discrete:
+            if gpu_free is None:
+                return False, False, 0
+            return gpu_free < self.GPU_LOW_MIB, gpu_free < self.GPU_LOW_MIB / 2, \
+                gpu_free + share - self.GPU_RESERVE_MIB
+        if not system.get("ram_total"):
+            return False, False, 0
+        free, reserve = system.get("ram_free", 0) / 2**20, self.reserve_mib(system)
+        return free < reserve, free < reserve * 0.5, free + share - reserve
+
+    @staticmethod
+    def shrink_plan(plan: list, devices: list, give: dict) -> list | None:
+        """Move only `give[node]` layers off each squeezed device to its nearest neighbours with spare
+        room; everyone else keeps their block, so nearly everything reloads from each device's own disk.
+        Devices left with 0 layers drop out. None if the neighbours can't take them."""
+        spare = {d["node"]: d.get("spare_layers", 0) for d in devices}
+        counts = [[nid, k] for nid, k in plan]
+        for i, (nid, k) in enumerate(list(counts)):
+            left = min(give.get(nid, 0), k)
+            if not left:
+                continue
+            counts[i][1] -= left
+            nearest = sorted((x for x in range(len(counts)) if counts[x][0] not in give),
+                             key=lambda x: (abs(x - i), x > i))
+            for j in nearest:
+                take = min(left, spare.get(counts[j][0], 0))
+                counts[j][1] += take
+                spare[counts[j][0]] -= take
+                left -= take
+                if not left:
+                    break
+            if left:
+                return None
+        return [(nid, k) for nid, k in counts if k > 0]
+
     def check_memory_pressure(self) -> None:
         info = self.split_info
         if info.get("state") != "ready":
             return
-        squeezed = []
+        squeezed, critical, room = [], False, {}
         with self.lock:
             for nid in info.get("nodes", []):
                 node = self.nodes.get(nid)
-                system = node.status.get("system", {}) if node else {}
-                if not system.get("ram_total"):
+                if not node:
                     continue
-                low = system.get("ram_free", 0) / 2**20 < self.reserve_mib(system)
+                low, crit, room[nid] = self.node_pressure(node)
                 self.pressure[nid] = self.pressure.get(nid, 0) + 1 if low else 0
                 if self.pressure[nid] >= self.PRESSURE_POLLS:
                     squeezed.append(nid)
+                    critical = critical or crit
         if not squeezed:
             return
         if now() - self.last_rebalance < self.REBALANCE_COOLDOWN or self.inflight.get("split", 0):
             return  # not yet: recently rebalanced, or someone is mid-answer
+        if not critical and now() - getattr(self, "last_request", 0) < self.IDLE_BEFORE_REBALANCE:
+            return  # not urgent: wait for a quiet moment so nobody waits on the reload
         self.last_rebalance = now()
-        # What each machine could hold now = free RAM + the share it already holds - its reserve.
-        # (Only for machines whose model share lives in system RAM: Macs and CPU devices.)
-        hints, excluded = {}, []
-        for nid in info.get("nodes", []):
-            node = self.nodes.get(nid)
-            if not node:
-                continue
-            system = node.status.get("system", {})
-            unified = system.get("platform") == "darwin" or not node.status.get("devices")
-            if not unified:
-                continue
-            share = sum(d.get("share_mib", 0) for d in info.get("devices", []) if d.get("node") == nid)
-            hints[nid] = system.get("ram_free", 0) / 2**20 + share - self.reserve_mib(system)
-            if nid in squeezed and hints[nid] < 1024:
-                excluded.append(nid)
         names = ", ".join(self.nodes[n].status.get("name", n) for n in squeezed)
-        remaining = [n for n in info.get("requested", info.get("nodes", [])) if n not in excluded
-                     and n in self.nodes and self.nodes[n].online and not self.nodes[n].status.get("paused")]
         for n in squeezed:
             self.pressure[n] = 0
+        # Shift only the layers each squeezed device can no longer hold; everyone else keeps theirs.
+        plan = info.get("layer_plan") or []
+        per = (sum(d.get("share_mib", 0) for d in info.get("devices", [])) / max(1, info.get("n_layers") or 1))
+        give = {}
+        for nid in squeezed:
+            have = dict(plan).get(nid, 0)
+            can = max(0, int(room.get(nid, 0) / per)) if per else 0
+            if can < have:
+                give[nid] = have - can
+        new_plan = self.shrink_plan(plan, info.get("devices", []), give) if plan and give else None
         try:
             self.split.stop()
             self.split_info = {"state": "stopped"}
-            self.start_split(info["model"], remaining, info["ctx"], info["use_local"], {},
-                             info.get("prefer_wired", False), hints=hints)
-            self.split_info["notice"] = (f"{names} needed its memory back, so the model is reloading with a "
-                                         "smaller share there and more on the other devices.")
+            if new_plan:
+                moved = sum(give.values())
+                self.event(f"{names} needed memory back: moving {moved} layer{'s' if moved != 1 else ''} to the "
+                           "neighbouring devices; the others keep theirs")
+                self.start_split(info["model"], [nid for nid, _ in new_plan], info["ctx"], info["use_local"], {},
+                                 info.get("prefer_wired", False), layer_plan=new_plan, _sliver_pass=True,
+                                 _notice=f"{names} needed memory back, so {sum(give.values())} of its layers moved to "
+                                         "its neighbours.")
+            else:
+                hints = {nid: r for nid, r in room.items()}
+                remaining = [n for n in info.get("requested", info.get("nodes", []))
+                             if n in self.nodes and self.nodes[n].online and not self.nodes[n].status.get("paused")
+                             and not (n in squeezed and room.get(n, 0) < 1024)]
+                self.event(f"{names} needed memory back: reloading with a smaller share there")
+                self.start_split(info["model"], remaining, info["ctx"], info["use_local"], {},
+                                 info.get("prefer_wired", False), hints=hints,
+                                 _notice=f"{names} needed its memory back, so the model reloaded with a smaller "
+                                         "share there and more on the other devices.")
         except Exception as error:
             self.split_info = {**info, "state": "error",
                                "error": f"{names} ran low on memory; rebalancing failed: {error}"}
@@ -826,6 +882,10 @@ class Coordinator:
                     saved = (config().get("layouts") or {}).get(model) or []
                     saved_plan = {nid: k for nid, k in saved}
                     per = need_mib / n_layers if n_layers else 0
+                    if plan and all(d["node"] in plan for d in chosen):
+                        order = [nid for nid, _ in (layer_plan or [])]
+                        chosen.sort(key=lambda d: order.index(d["node"]) if d["node"] in order else len(order))
+                        info["devices"] = chosen
                     if not plan and n_layers and saved_plan and set(saved_plan) == {d["node"] for d in chosen} \
                             and len(chosen) == len(saved_plan) and sum(saved_plan.values()) == n_layers \
                             and all(usable(d) >= saved_plan[d["node"]] * per * 0.97 for d in chosen):
@@ -1426,7 +1486,16 @@ class Coordinator:
                     model = json.loads(raw).get("model")
                 except (ValueError, AttributeError):
                     model = None
+                coord.last_request = now()
                 candidates = coord.pick(model)
+                # A model that's loading or reloading (a rebalance, a recovery): wait for it instead of
+                # failing, so a chat app just sees a slower first word.
+                deadline = time.time() + 300
+                while not candidates and time.time() < deadline and (
+                        coord.split_info.get("state") in ("preparing", "loading")
+                        or coord.run_info.get("mode") == "deciding"):
+                    time.sleep(1)
+                    candidates = coord.pick(model)
                 if not candidates:
                     return self.error("No model is running. Start one from the Multi-Compute LLM dashboard.", 503)
                 last_error = ""

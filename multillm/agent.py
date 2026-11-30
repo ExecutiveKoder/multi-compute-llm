@@ -108,9 +108,32 @@ class Agent:
         ensure_dirs()
         return [{"name": p.name, "size": p.stat().st_size} for p in sorted(MODELS.glob("*.gguf"))]
 
+    def live_gpu_free(self) -> int | None:
+        """Free video memory right now (MiB, lowest across NVIDIA GPUs), refreshed every 10 s in the
+        background. The GPU list from startup is a snapshot; a game or app grabbing video memory later
+        only shows up here. None when there's no NVIDIA GPU."""
+        if not any(d["id"].startswith("CUDA") for d in self.devices):
+            return None
+        if time.time() - getattr(self, "_gpu_checked", 0) > 10 and not getattr(self, "_gpu_busy", False):
+            self._gpu_busy, self._gpu_checked = True, time.time()
+
+            def query():
+                try:
+                    smi = runtime.nvidia_smi()
+                    out = subprocess.run([smi, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                                         capture_output=True, text=True, timeout=10).stdout if smi else ""
+                    values = [int(x) for x in out.split() if x.strip().isdigit()]
+                    self._gpu_free = min(values) if values else None
+                except Exception:
+                    self._gpu_free = None
+                finally:
+                    self._gpu_busy = False
+            threading.Thread(target=query, daemon=True).start()
+        return getattr(self, "_gpu_free", None)
+
     def status(self) -> dict:
         total, free = hw.memory()
-        self.info.update(ram_total=total, ram_free=free)
+        self.info.update(ram_total=total, ram_free=free, gpu_free_mib=self.live_gpu_free())
         return {
             "proto": PROTO, "version": VERSION, "id": self.id, "name": self.name,
             "cluster": self.cluster, "local": self.local, "api_port": self.api_port,
