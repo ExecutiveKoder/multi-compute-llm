@@ -994,6 +994,29 @@ class Coordinator:
 
         threading.Thread(target=run, daemon=True).start()
 
+    @staticmethod
+    def add_date(raw: bytes) -> bytes:
+        """Tell the model today's date. Its training data is a year or more old, so without this it treats
+        old search results ("iPhone 16, 2024") as current. Added to the start of the system message; it
+        changes once a day, so it doesn't break the reuse of the conversation between messages."""
+        try:
+            body = json.loads(raw)
+            messages = body.get("messages")
+            if not isinstance(messages, list) or not messages:
+                return raw
+            note = (f"Today's date is {time.strftime('%A, %B %-d, %Y')}. Your training data is older than this: "
+                    "for anything recent (products, prices, news, versions), prefer the newest information from "
+                    "search results or tools over your own memory.")
+            first = messages[0]
+            if first.get("role") == "system" and isinstance(first.get("content"), str):
+                if "Today's date is" not in first["content"]:
+                    first["content"] = note + "\n\n" + first["content"]
+            else:
+                messages.insert(0, {"role": "system", "content": note})
+            return json.dumps(body).encode()
+        except (ValueError, AttributeError, TypeError):
+            return raw
+
     @classmethod
     def route_slot(cls, raw: bytes) -> bytes:
         """Send chat apps' background jobs (Open WebUI's title, tags, follow-up and autocomplete prompts,
@@ -1595,7 +1618,7 @@ class Coordinator:
                         headers = {"Content-Type": "application/json"}
                         if backend["auth"]:
                             headers["Authorization"] = f"Bearer {backend['auth']}"
-                        body = coord.route_slot(raw) if backend["kind"] == "split" else raw
+                        body = coord.add_date(coord.route_slot(raw) if backend["kind"] == "split" else raw)
                         conn.request("POST", self.path, body=body, headers=headers)
                         response = conn.getresponse()
                     except OSError as error:
