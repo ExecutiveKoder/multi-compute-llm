@@ -1500,10 +1500,14 @@ class Coordinator:
                 candidates = coord.pick(model)
                 # A model that's loading or reloading (a rebalance, a recovery): wait for it instead of
                 # failing, so a chat app just sees a slower first word.
-                deadline = time.time() + 300
-                while not candidates and time.time() < deadline and (
-                        coord.split_info.get("state") in ("preparing", "loading")
-                        or coord.run_info.get("mode") == "deciding"):
+                def loading() -> bool:
+                    if coord.split_info.get("state") in ("preparing", "loading") or coord.run_info.get("mode") == "deciding":
+                        return True
+                    node = coord.nodes.get(coord.run_info.get("node") or "")  # one machine loading it alone
+                    return bool(node and coord.run_info.get("mode") == "single"
+                                and node.status.get("serve", {}).get("state") in ("loading", "downloading"))
+                deadline = time.time() + 900  # a first-time download to the machine can take minutes
+                while not candidates and time.time() < deadline and loading():
                     time.sleep(1)
                     candidates = coord.pick(model)
                 if not candidates:
