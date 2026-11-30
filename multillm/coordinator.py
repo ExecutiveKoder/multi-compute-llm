@@ -820,6 +820,20 @@ class Coordinator:
                     # and remember them so a later drop only moves the dropped device's block.
                     n_layers = gguf.block_count(path) or 0
                     plan = dict(layer_plan or [])
+                    # Reuse the last layout for this model when the same machines are in it and each still
+                    # has room for its block. Every worker then finds its layers already cached on its own
+                    # disk and nothing is sent over the network; a shifted layout re-sends every moved layer.
+                    saved = (config().get("layouts") or {}).get(model) or []
+                    saved_plan = {nid: k for nid, k in saved}
+                    per = need_mib / n_layers if n_layers else 0
+                    if not plan and n_layers and saved_plan and set(saved_plan) == {d["node"] for d in chosen} \
+                            and len(chosen) == len(saved_plan) and sum(saved_plan.values()) == n_layers \
+                            and all(usable(d) >= saved_plan[d["node"]] * per * 0.97 for d in chosen):
+                        order = [nid for nid, _ in saved]
+                        chosen.sort(key=lambda d: order.index(d["node"]))
+                        info["devices"] = chosen
+                        plan = saved_plan
+                        info["reused_layout"] = True
                     if n_layers and plan and sum(plan.get(d["node"], 0) for d in chosen) == n_layers \
                             and all(d["node"] in plan for d in chosen):
                         counts = [plan[d["node"]] for d in chosen]
@@ -875,6 +889,13 @@ class Coordinator:
                         http_json("GET", f"http://127.0.0.1:{SPLIT_PORT}/health", timeout=1)
                         info["state"] = "ready"
                         info["ready_at"] = now()
+                        if info.get("layer_plan"):  # remembered so the next Start reuses it (see above)
+                            layouts = config().get("layouts") or {}
+                            layouts[model] = info["layer_plan"]
+                            save_config(layouts=layouts)
+                        took = info["ready_at"] - info.get("started", info["ready_at"])
+                        self.event(f"{model} ready in {took:.0f} s" + (" (same layout as last time, layers "
+                                   "loaded from each device's own disk)" if info.get("reused_layout") else ""))
                         return
                     except Exception:
                         time.sleep(0.5)
