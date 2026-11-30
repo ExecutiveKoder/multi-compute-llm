@@ -1,167 +1,314 @@
 # Multi-Compute LLM
 
-Run big language models on the computers you already own. Multi-Compute LLM joins your Macs, PCs, Linux boxes
-and Android phones into one cluster, splits a model across them, and serves it through an
-OpenAI-compatible API you can use from Open WebUI.
+**Run language models too big for any one of your computers by splitting them across all of them.**
 
-It's plain Python (no dependencies) on top of llama.cpp's RPC backend.
+Multi-Compute LLM turns the machines you already own (old laptops, gaming PCs, Macs, Linux boxes, a
+NAS, even Android phones) into one local AI server. It splits a model's layers across their GPUs and
+memory, and serves it through an **OpenAI-compatible API**, so you can chat with it from
+[Open WebUI](https://github.com/open-webui/open-webui) or any app that speaks the OpenAI API.
 
-## How it fits together
+- **One paste per device.** A single command installs everything, including Python if it's missing,
+  the right llama.cpp build (CUDA on NVIDIA, Metal on Apple Silicon), firewall rules, and a background
+  service that starts at boot.
+- **A dashboard** to see every device, pick a model, choose which machines may use it, and chat.
+- **Smart placement.** It runs a model on one machine when it fits (fastest), and splits it across GPUs
+  only when it has to. Slow CPU-only machines and machines that would hold a tiny sliver are left out
+  when they aren't needed.
+- **Self-healing.** If a device drops off, only its share of the model moves. Workers restart
+  themselves. The coordinator brings the last model back after a restart.
+- **Plain Python, no dependencies**, on top of [llama.cpp](https://github.com/ggml-org/llama.cpp)'s RPC backend.
 
-- **Coordinator**: one always-on machine (for example a Proxmox container). It hosts the dashboard,
-  the model files, and the API. Everything else points at it.
-- **Workers**: every other device. Each one runs a small background service that lends its GPU or CPU
-  and memory to the cluster, and starts automatically at boot.
-- **You** open the dashboard, pick a model, tick the devices it may use, and click **Start split**.
-  Then chat in the dashboard or in Open WebUI.
+> Everything runs on your own network. Nothing is sent to the cloud.
 
-## 1. Set up the coordinator (once)
+---
 
-On the always-on machine (Linux, as root or a user with sudo), with Multi-Compute LLM copied to `/opt/MultiLLM`:
+## Contents
 
-```bash
-cd /opt/MultiLLM
-python3 -m multillm install                    # downloads the matching llama.cpp build
-python3 -m multillm service install --coordinator
+- [How it works](#how-it-works)
+- [What you need](#what-you-need)
+- [1. Set up the coordinator](#1-set-up-the-coordinator)
+- [2. Add your devices](#2-add-your-devices)
+- [3. Download a model](#3-download-a-model)
+- [4. Run it](#4-run-it)
+- [5. Use it from Open WebUI](#5-use-it-from-open-webui)
+- [How fast is it?](#how-fast-is-it)
+- [Day to day](#day-to-day)
+- [Troubleshooting](#troubleshooting)
+- [Ports and security](#ports-and-security)
+- [Command reference](#command-reference)
+
+---
+
+## How it works
+
+```
+                        ┌───────────────────────────────┐
+  Open WebUI / apps ──▶ │  Coordinator (always on)       │
+  (OpenAI API)          │  dashboard · API · model files │
+                        └───────────────┬───────────────┘
+                                        │ llama.cpp RPC
+          ┌─────────────────┬───────────┼───────────────┬─────────────────┐
+          ▼                 ▼           ▼               ▼                 ▼
+     Gaming PC         Gaming PC      MacBook        Linux box          NAS
+     RTX 3080          RTX 3080       Apple GPU      CPU only           CPU only
+     layers 0–12       layers 13–25   layers 26–37   layers 38–43       (sits out
+                                                                         unless needed)
 ```
 
-It prints the dashboard address (`http://<its-ip>:8700`) and the **cluster token**. Give the machine a
-fixed address (a DHCP reservation in your router) so devices and Open WebUI can always find it.
+- **Coordinator:** one always-on machine, such as a mini PC, a Proxmox container or a home server. It
+  hosts the dashboard and the API and stores the model files. Workers fetch their share from it once
+  and cache it on their own disk.
+- **Workers:** every other device. Each runs a small background agent that lends its GPU or CPU and its
+  memory, checks in with the coordinator, and restarts itself if anything goes wrong.
+- **A model** is split into blocks of layers, one block per device. Each word the model writes passes
+  through every device in turn.
 
-On a Proxmox host, run it in its own LXC container with a memory limit rather than on the host itself.
+---
 
-## 2. Add devices
+## What you need
 
-Open the dashboard → **Add a device** → pick **Mac / Linux** or **Windows** → **Copy command**, and
-paste it into a terminal on the device. That one command:
-
-1. downloads Multi-Compute LLM from the coordinator,
-2. installs the right llama.cpp build (CUDA automatically on NVIDIA machines, Metal on Apple Silicon). NVIDIA
-   cards need driver 551.61+ on Windows or 550.54+ on Linux (CUDA 12.4+; check with `nvidia-smi`), otherwise
-   only the CPU is used,
-3. opens the firewall ports (Linux asks for your sudo password),
-4. installs a background service that starts at boot and joins the cluster.
-
-The device appears on the dashboard within a few seconds. The terminal can be closed afterwards.
-
-Before pasting, per device type:
-
-| Device | Do this first |
+| | |
 |---|---|
-| Mac | Nothing. If macOS asks to allow incoming connections, click **Allow**. |
-| Linux (Fedora, Ubuntu, Debian…) | Make sure `python3`, `curl` and `unzip` are installed. |
-| Windows | Install Python 3.10+ from python.org (tick **Add to PATH**). Open **PowerShell as Administrator** so it can open the firewall. |
-| Android | Install Termux from F-Droid, run `pkg install python curl unzip` and `termux-wake-lock`. Keep the phone plugged in. |
-| iPhone / iPad | Not supported (iOS doesn't allow background compute servers). |
+| **Coordinator** | Any always-on Linux machine with Python 3.10+, about 2 GB of free RAM for itself, and disk space for your models. Give it a fixed IP address (a DHCP reservation in your router). |
+| **Workers** | macOS (Intel or Apple Silicon), Windows 10/11, Linux (x86-64 or ARM64), Docker/TrueNAS, Android via Termux. iPhone and iPad aren't supported. |
+| **NVIDIA GPUs** | Driver **551.61+ on Windows** or **550.54+ on Linux** (CUDA 12.4+). Check with `nvidia-smi`: "CUDA Version" must say 12.4 or higher. An older driver means only the CPU gets used. The latest driver is best. |
+| **Network** | All devices on your local network. Use **Ethernet** for anything that holds model layers: Wi-Fi works, but it's slower and drops more often. Other VLANs and subnets work if your router allows the [ports](#ports-and-security). |
 
-Devices on another VLAN or subnet work too. The command's `--join` address lets them check in
-directly, as long as your router allows the ports below between the networks.
+Python is **not** needed on workers. The installer downloads a private copy if the device doesn't
+have one.
 
-### If a device shows a firewall warning
+---
 
-The dashboard shows a red **"can't connect back to it"** message on a device whose firewall blocks
-Multi-Compute LLM, with the exact command for that device's OS. Run it once on the device. For reference:
+## 1. Set up the coordinator
+
+On your always-on Linux machine:
 
 ```bash
-# Fedora / RHEL
-sudo firewall-cmd --permanent --add-port=48601-48602/tcp --add-port=50052/tcp --add-port=48552/udp && sudo firewall-cmd --reload
-# Ubuntu / Debian
-sudo ufw allow 48601:48602/tcp && sudo ufw allow 50052/tcp && sudo ufw allow 48552/udp
+sudo git clone https://github.com/ExecutiveKoder/multi-compute-llm.git /opt/MultiLLM
+cd /opt/MultiLLM
+sudo python3 -m multillm install                     # downloads the matching llama.cpp build
+sudo python3 -m multillm service install --coordinator
 ```
 
-Windows (PowerShell as Administrator):
+It prints the **dashboard address** (`http://<its-ip>:8700`) and the **cluster token**. Open the
+dashboard in a browser.
 
-```powershell
-New-NetFirewallRule -DisplayName MultiLLM -Direction Inbound -Protocol TCP -LocalPort 48601,48602,50052 -Action Allow -Profile Private,Domain
+> **On Proxmox:** run the coordinator in its own LXC container (Debian) with a memory limit, rather than
+> on the host. Put the models on fast storage (NVMe).
+
+---
+
+## 2. Add your devices
+
+In the dashboard, open **Add a device**, pick the device's system, click **Copy command**, and paste
+it on that device. The device appears on the dashboard within a few seconds and starts on its own at
+every boot or sign-in from then on.
+
+### Mac / Linux
+
+Open Terminal and paste:
+
+```bash
+curl -fsSL http://<coordinator-ip>:8700/install.sh | sh -s -- <TOKEN>
 ```
 
-## 3. Get a model
+- **Mac:** if macOS asks to allow incoming connections, click **Allow**, and enter your password if
+  asked (that's for the firewall).
+- **Linux:** it may ask for your sudo password to open the firewall ports.
 
-In the dashboard's **Models** box, paste a Hugging Face link to a `.gguf` file and click
-**Download**. Use the `/resolve/main/` form of the link. Models are stored on the coordinator only,
-so workers don't keep copies. Interrupted downloads resume where they stopped.
+### Windows
+
+Open **PowerShell** or **Command Prompt** as your **normal user**. Don't use "Run as administrator":
+the installer asks for admin rights itself when it needs them. Then paste:
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm http://<coordinator-ip>:8700/install.ps1))) <TOKEN>"
+```
+
+Click **Yes** when Windows asks for permission: once for the firewall, and sometimes once more for
+the background task. **NVIDIA GPU?** Update the driver first (see [What you need](#what-you-need)).
+The GPU build download is several hundred MB.
+
+### TrueNAS / Docker
+
+**TrueNAS:** Apps → Discover Apps → the **⋮** menu → **Install via YAML**, and name it `multillm`.
+Then paste the YAML from the dashboard's **TrueNAS / Docker** tab. Any other Docker host works with
+`docker compose up -d`. It runs on the CPU only and is capped at 10 GB RAM and 6 threads, so the
+NAS's own apps keep running. Change `memory` / `cpus` in the YAML to adjust.
+
+### Android
+
+Install **Termux** from F-Droid (not the Play Store version), paste the Linux command into it, and
+keep Termux open and the phone plugged in.
+
+> **Corporate laptops:** security agents such as SentinelOne, CrowdStrike or Defender for Endpoint
+> usually block or delete MultiLLM's programs. The Mac and Linux installer warns you if it finds one. Leave work
+> machines out of the cluster.
+
+---
+
+## 3. Download a model
+
+Models are GGUF files from [Hugging Face](https://huggingface.co/models?library=gguf). In the
+dashboard's **Models** box, paste the link to a `.gguf` file (the `/resolve/main/…` form) and click
+**Download**.
+- Models are stored on the coordinator only. Each worker receives and caches just its own share.
+- Interrupted downloads resume where they stopped.
+
+**Choosing a model:** a model needs roughly its file size plus 10–20% in total free memory across the
+machines you use. Mixture-of-experts models ("A3B", "A22B"…) run much faster than dense models of the
+same size.
+
+---
 
 ## 4. Run it
 
-**Run a model**: pick the model, tick the devices it may use, click **Start**. "How to place it":
+In **Run a model**:
+1. pick the model;
+2. tick the devices it may use;
+3. choose how to place it;
+4. click **Start**.
 
-- **Auto** (default): if the model fits on one GPU machine (with room left for its owner), it runs
-  there alone, on the strongest one that fits. That's by far the fastest. If it's too big for any
-  single machine, it's shared across the GPUs (CPU-only devices join only when even that isn't
-  enough). If the chosen machine goes offline, is paused, or runs short on memory, Auto decides again.
-- **Always share**: spread across the ticked GPUs, so no machine carries it all.
-- **Always split, fastest**: split on the fewest, fastest devices.
+| How to place it | What it does |
+|---|---|
+| **Auto** (default) | If the model fits on one machine, it runs there alone, on the strongest one that fits. That's by far the fastest. If it's too big for any single machine, it's split across the GPUs. CPU-only machines join only when even that isn't enough. |
+| **Always share** | Spreads the model across the ticked GPUs, so no single machine carries it all. |
+| **Always split, fastest** | Splits it across the fewest, fastest devices: GPUs first, wired before Wi-Fi. |
 
-Memory needs are read from each model file (weights + its real per-token context cost), so the
-fit decision is accurate for both dense and hybrid/MoE models.
+While it loads, the dashboard shows each device's layers and why any device was left out. When it
+says **ready**, chat in the dashboard or connect Open WebUI.
 
-How speed works: a shared model passes every word through each machine in turn, with a network
-handoff each time, which caps it at roughly 10 words/s whatever the model. One machine has no
-handoffs. Measured on this cluster with Qwen3.6-35B-A3B (MoE, 20.6 GB), 32k context:
+Good to know:
+- The first load of a new layout sends each device its layers over the network, which takes a few
+  minutes for large models. Later loads read them from each device's own disk.
+- Pressing **Start** again with the same settings does nothing. It won't reload a model that's
+  already running.
+- If the coordinator restarts (an update, a reboot), it brings the last model back by itself.
+  **Stop** clears that.
 
-| Setup | Writing | Open WebUI-sized prompt (6,300 tokens) |
-|---|---|---|
-| M5 Max alone (what Auto picks) | **84 words/s** | **3.5 s** total |
-| Shared across 3 GPUs (M5 Max, M4 Pro, RTX 3080) | 9-10 words/s | 52 s total |
-
-Sharing is for models too big for one machine, or for spreading load. CPU-only devices (a Proxmox
-box, an old desktop) add room, not speed.
-
-For the best results, use Ethernet for anything that holds layers.
-
-**Serve** (button on a device) runs a model on that one device by itself. Requests are spread across
-every device serving the same model, wired devices first.
+---
 
 ## 5. Use it from Open WebUI
 
-Admin Settings → Connections → OpenAI API → add a connection:
+**Admin Settings → Connections → OpenAI API → +**:
 
-- **URL**: `http://<coordinator-ip>:8700/v1` (or `http://host.docker.internal:8700/v1` if Open
-  WebUI runs in Docker on the coordinator itself)
-- **Key**: the cluster token
+| Field | Value |
+|---|---|
+| URL | `http://<coordinator-ip>:8700/v1`, or `http://host.docker.internal:8700/v1` if Open WebUI runs in Docker on the coordinator itself |
+| API key | your cluster token |
 
-Running models appear in Open WebUI's model list. Any other OpenAI-compatible client works the same way.
+Running models appear in Open WebUI's model list. Any OpenAI-compatible client works the same way:
+
+```bash
+curl http://<coordinator-ip>:8700/v1/chat/completions \
+  -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
+  -d '{"model": "<model-name>", "messages": [{"role": "user", "content": "Hello!"}]}'
+```
+
+> **Ollama:** Ollama can't run a split model, but you don't need it. Point your app at the URL above
+> as an "OpenAI-compatible" connection.
+
+---
+
+## How fast is it?
+
+Speed depends on **how many machines are in the chain** and **how slow the slowest one is**. A split
+model hands every word from machine to machine over the network, so it is always much slower than the
+same model on a single machine. Split a model when it's too big for any one machine, not for speed.
+
+Measured on a home cluster (gigabit Ethernet, one Mac on Wi-Fi):
+
+| Setup | Writing speed |
+|---|---|
+| Qwen3.6-35B-A3B (MoE, 21 GB) on one M5 Max MacBook | **~84 words/s** |
+| Same model split across 3 GPUs (2 Macs + RTX 3080 laptop) | ~9–10 words/s |
+| Qwen3-Next-80B-A3B (46 GB) across 6 machines: 2× RTX 3080 laptops, 2 Macs, 2 CPU-only boxes | **~8 words/s** |
+| Same 80B with too many layers on a 4-core CPU box | ~3 words/s |
+
+**To make a split model faster:**
+1. **Use fewer machines.** Each one adds a network round trip to every word, however few layers it
+   holds.
+2. **Use GPUs, not CPUs.** A CPU-only machine holding layers sets the pace for the whole model. Keep
+   CPU-only machines unticked unless the model doesn't fit without them.
+3. **Wire everything.** Wi-Fi adds delay to every word and drops out, especially on laptops that sleep.
+4. **Try a smaller quantization** (for example Q3 instead of Q4), so the model fits on fewer, faster
+   machines.
+
+---
 
 ## Day to day
 
 | To… | Do this |
 |---|---|
-| Switch a device off/on | **Pause** / **Resume** on its card. A paused device frees its memory and takes no work, even after a reboot, until you resume it. |
-| Keep a device out of one split | Untick its checkbox. |
-| Update a device to the coordinator's version | **Update** button on its card (shown when it's behind). |
-| Stop or remove a device's service | On the device: `python3 -m multillm service stop` / `start` / `status` / `uninstall` (add `--coordinator` on the coordinator). |
+| Take a device out of the cluster for a while | **Pause** on its card. It frees its memory and takes no work, even after a reboot, until you **Resume** it. |
+| Keep a device out of one model | Untick its checkbox before **Start**. |
+| Update a device | **Update** on its card. It downloads the coordinator's version and restarts in a few seconds. |
+| Stop or remove a device's service | On the device: `python3 -m multillm service stop` / `start` / `status` / `uninstall`. |
 | Remove a device from the list | **✕** on its card. |
-| Find the token again | It's in the dashboard's join command, or `cat ~/.multillm/token` on the coordinator. |
+| Find the token again | It's in the dashboard's join commands, or `cat ~/.multillm/token` on the coordinator. |
+| See what happened | **Recent events** on the dashboard lists every drop, reload and placement decision. |
 
-If a device in a running split is paused or goes offline, the split reloads on the remaining
-devices by itself.
+**When a device drops off a running model:**
+- if it was gone for more than ~45 seconds, only its block of layers moves to its neighbours (or to a
+  ticked spare device);
+- every other device keeps its layers;
+- a device that keeps dropping sits out new loads for 10 minutes.
 
-## Ports
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| A device never appears | Check that it can reach `http://<coordinator-ip>:8700` in a browser. If it's on another VLAN, allow the [ports](#ports-and-security) between the networks. |
+| Red "can't connect back to it" on a device | Its firewall blocks incoming connections. Rerun the install command on it (Windows: click **Yes** when asked), or use the exact command shown on its card. |
+| An NVIDIA PC shows no GPU, or a "GPU not used" warning | Update the NVIDIA driver (551.61+ Windows, 550.54+ Linux), then restart. The agent picks up the GPU within 2 minutes. No reinstall is needed. |
+| "Not enough memory on the ticked devices" | Tick more devices, close apps on the Macs (they share RAM with their GPU), or pick a smaller model. |
+| A device keeps dropping | Usually Wi-Fi or sleep. Plug it in and use Ethernet. Windows laptops stay awake on AC power automatically. |
+| `& was unexpected at this time` on Windows | You pasted an old PowerShell-only command into Command Prompt. Use the command from the dashboard, which works in both. |
+| `CERTIFICATE_VERIFY_FAILED` on Windows | Handled automatically (it falls back to Windows' own `curl.exe`). Update to the latest version if you still see it. |
+| macOS: the device disappears minutes after install | A security agent (EDR) is removing it. See the note under [Add your devices](#2-add-your-devices). |
+
+Logs live in `~/.multillm/logs` on every device (`agent.out`, `rpc.log`, and `rpc.prev.log` from the
+previous run).
+
+---
+
+## Ports and security
 
 | Port | Direction | Purpose |
 |---|---|---|
 | TCP 8700 | devices → coordinator | dashboard, API, check-ins, downloads |
 | TCP 48601 | coordinator → device | device control (status, pause, update) |
-| TCP 50052 | coordinator → device | the device's share of a split model |
-| TCP 48602 | coordinator → device | the device's own model (Serve) |
+| TCP 50052 | coordinator → device | the device's share of a split model (llama.cpp RPC) |
+| TCP 48602 | coordinator → device | a model served by that device alone |
 | UDP 48552 | devices → coordinator | automatic discovery on the same network |
 
-## Security
+**Use Multi-Compute LLM only on a network you trust.**
+- The dashboard (from other machines), the API, device control and downloads all require the cluster
+  token.
+- **llama.cpp's RPC port (50052) has no authentication.** Never expose these ports to the internet.
+- If you need remote access, use a VPN such as Tailscale or WireGuard.
 
-Use Multi-Compute LLM on a network you trust. The dashboard (from other machines), the API, device control
-and model downloads all require the cluster token. llama.cpp's RPC port (50052) has **no
-authentication**, so never expose these ports to the internet.
+---
 
-## Commands
+## Command reference
 
 ```bash
-python3 -m multillm install  [--backend cpu|cuda|vulkan]   # get llama.cpp for this device
-python3 -m multillm service  install|start|stop|status|uninstall [--coordinator] [agent options]
-python3 -m multillm up       # run the coordinator in the foreground
-python3 -m multillm agent    --join HOST[:8700] [--token T] [--name N] [--device CPU] [--threads N] [--link ethernet|wifi]
-python3 -m multillm doctor   # what this device can contribute
-python3 -m multillm build    # compile llama.cpp from source (only if install doesn't work)
+python3 -m multillm up        # run the coordinator in the foreground
+python3 -m multillm agent --join HOST[:8700] [--token T] [--name N] [--device CPU|CUDA0|Vulkan0] [--threads N] [--link ethernet|wifi] [--paused]
+python3 -m multillm service install|start|stop|status|uninstall [--coordinator] [agent options]
+python3 -m multillm install  [--backend cpu|cuda|vulkan]   # get the matching prebuilt llama.cpp
+python3 -m multillm bench    [--url http://HOST:8700]      # measure the running model's speed
+python3 -m multillm doctor    # what this device can contribute
+python3 -m multillm build     # compile llama.cpp from source (only if install doesn't work)
 ```
 
-State and logs live in `~/.multillm`. Every device must use the same llama.cpp build for split
-mode (pinned in `multillm/runtime.py`); `install` handles that.
+State, the token and logs live in `~/.multillm`. Every device must run the same llama.cpp build
+(pinned in `multillm/runtime.py`); the installer takes care of that.
+
+---
+
+## License
+
+No license has been chosen yet. Until one is added, all rights are reserved by the author.
