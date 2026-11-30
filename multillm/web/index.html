@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-Compute LLM</title>
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e4e2db;
+  --accent: #2f6b4f; --accent-ink: #fff; --warn: #a15c00; --bad: #b3261e; --good: #2f7d4f;
+  --chip: #efede6; --code: #f1efe8;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151614; --panel: #1e1f1c; --ink: #ecebe6; --muted: #9b9a93; --line: #2f302c;
+    --accent: #6fbf95; --accent-ink: #10130f; --warn: #e0a33a; --bad: #f2867c; --good: #7fd19f;
+    --chip: #2a2b27; --code: #262723; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.45 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line);
+  background: var(--panel); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
+header .stat { color: var(--muted); font-size: 13px; }
+header .stat b { color: var(--ink); font-weight: 600; }
+main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; padding: 16px 20px;
+  max-width: 1400px; margin: 0 auto; }
+@media (max-width: 980px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.nodes { display: grid; gap: 10px; }
+.node { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
+.node.off { opacity: .55; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.grow { flex: 1; min-width: 0; }
+.name { font-weight: 600; font-size: 15px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.chip { background: var(--chip); border-radius: 99px; padding: 1px 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.chip.good { color: var(--good); } .chip.bad { color: var(--bad); } .chip.warn { color: var(--warn); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.on { background: var(--good); }
+.bar { height: 6px; background: var(--chip); border-radius: 3px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--accent); }
+button, select, input, textarea { font: inherit; color: var(--ink); }
+button { background: var(--chip); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+button:disabled { opacity: .5; cursor: default; }
+select, input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; max-width: 100%; }
+code, pre { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; background: var(--code); border-radius: 6px; }
+code { padding: 1px 5px; word-break: break-all; }
+pre { padding: 8px 10px; white-space: pre-wrap; word-break: break-all; margin: 6px 0; max-height: 160px; overflow: auto; }
+.err { color: var(--bad); } .warn { color: var(--warn); }
+.chat { display: flex; flex-direction: column; height: 560px; }
+.log { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 10px; }
+.msg { padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; word-wrap: break-word; max-width: 92%; }
+.msg.user { background: var(--accent); color: var(--accent-ink); align-self: flex-end; }
+.msg.assistant { background: var(--chip); align-self: flex-start; }
+.msg .meta { font-size: 11px; opacity: .7; margin-top: 4px; }
+.chat form { display: flex; gap: 8px; }
+.chat textarea { flex: 1; resize: none; height: 60px; }
+label.check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+td { padding: 4px 6px 4px 0; border-top: 1px solid var(--line); }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg);
+  padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
+.toast.show { opacity: 1; }
+ol.steps { margin: 0 0 6px; padding-left: 20px; } ol.steps li { margin: 3px 0; }
+details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Multi-Compute LLM</h1>
+  <span class="stat" id="hdr-nodes"></span>
+  <span class="stat" id="hdr-mem"></span>
+  <span class="stat" id="hdr-model"></span>
+  <span class="grow"></span>
+  <span class="stat small" id="hdr-ver"></span>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>Devices</h2>
+      <div class="nodes" id="nodes"></div>
+    </section>
+    <section>
+      <h2>Add a device</h2>
+      <div class="row small" style="margin-bottom:8px">
+        <button data-os="mac" class="os-btn">Mac</button><button data-os="linux" class="os-btn">Linux</button>
+        <button data-os="win" class="os-btn">Windows</button><button data-os="android" class="os-btn">Android</button>
+        <button data-os="docker" class="os-btn">TrueNAS / Docker</button>
+      </div>
+      <ol class="small steps" id="join-steps"></ol>
+      <pre id="join-cmd"></pre>
+      <div class="row"><button id="copy-join" class="primary">Copy command</button></div>
+      <div class="small muted" id="join-after" style="margin-top:8px"></div>
+      <div class="small muted" style="margin-top:8px"><b>Updating a device you already added:</b> click <b>Update</b> on its card, or paste this command on it again.</div>
+      <div class="small muted">Wired and Wi-Fi devices on the same network appear automatically. If a device
+        doesn't show up (guest Wi-Fi, client isolation, a different subnet), the <code>--join</code> address makes it check in directly,
+        or add it by address here:</div>
+      <form class="row" id="add-form" style="margin-top:8px">
+        <input id="add-host" placeholder="192.168.1.42 or laptop.local" class="grow">
+        <button class="primary">Add</button>
+      </form>
+    </section>
+    <section>
+      <h2>Models</h2>
+      <table id="models"></table>
+      <form class="row" id="pull-form" style="margin-top:10px">
+        <input id="pull-url" class="grow" placeholder="https://huggingface.co/…/resolve/main/model-Q4_K_M.gguf">
+        <button>Download</button>
+      </form>
+      <div id="pulls" class="small"></div>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h2>Run a model</h2>
+      <div class="small muted" style="margin-bottom:8px">Tick the devices it may use. <b>Auto</b> runs the model on one machine when it fits (by far the fastest) and only shares it across machines when it's too big for any one of them.</div>
+      <div class="row">
+        <select id="split-model" class="grow"></select>
+        <label class="small">ctx <input id="split-ctx" type="number" value="32768" min="2048" step="1024" style="width:90px" title="How much text the model can see at once (your messages + its replies + Open WebUI's system prompt). 32768 suits Open WebUI."></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="check small"><input type="checkbox" id="split-local" checked> include this computer</label>
+        <label class="small grow">How to place it
+          <select id="split-mode" style="width:100%;margin-top:4px">
+            <option value="auto">Auto: one machine if it fits (fastest), otherwise share across the GPUs</option>
+            <option value="spread">Always share across the ticked GPUs (spreads the load, ~10 words/s max)</option>
+            <option value="fastest">Always split, on the fewest, fastest devices</option>
+          </select></label>
+        <span class="grow"></span>
+        <button id="split-stop">Stop</button>
+        <button class="primary" id="split-start">Start</button>
+      </div>
+      <div id="split-status" class="small" style="margin-top:8px"></div>
+      <details id="events-box" style="margin-top:10px"><summary>Recent events</summary><div id="events" class="small muted"></div></details>
+    </section>
+    <section class="chat">
+      <h2>Chat</h2>
+      <div class="row" style="margin-bottom:8px">
+        <select id="chat-model" class="grow"></select>
+        <button id="chat-clear">Clear</button>
+      </div>
+      <div class="log" id="chat-log"></div>
+      <form id="chat-form">
+        <textarea id="chat-input" placeholder="Ask the cluster… (Enter to send)"></textarea>
+        <button class="primary" id="chat-send">Send</button>
+      </form>
+    </section>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const gb = (b) => b ? (b / 2**30).toFixed(1) + " GB" : "—";
+let token = ""; try { token = localStorage.getItem("multillm-token") || ""; } catch {}
+let state = null, splitPick = new Set(), splitPickInit = false, chat = [], busy = false;
+const routeModel = {};
+let savedMode = "auto"; try { savedMode = localStorage.getItem("multillm-run-mode") || "auto"; } catch {}
+let joinOS = /Windows/.test(navigator.userAgent) ? "win" : /Android/.test(navigator.userAgent) ? "android" : /Mac/.test(navigator.userAgent) ? "mac" : "linux";
+const JOIN_STEPS = {
+  mac: ["Open <b>Terminal</b> on the Mac you're adding.",
+        "Paste the command below and press Enter. That's it: it gets Python if needed, installs everything, and starts at every login.",
+        "If macOS asks whether to allow incoming connections, click <b>Allow</b>."],
+  linux: ["<b>NVIDIA GPU?</b> It needs <b>driver 550.54 or newer</b> (CUDA 12.4+; the latest is best). Check with <code>nvidia-smi</code>: \"CUDA Version\" must say 12.4 or higher. AMD/Intel GPUs and machines without a GPU need nothing extra.",
+          "Open a terminal on the Linux machine (or SSH into it).",
+          "Paste the command below and press Enter. It gets Python if needed, installs everything, and starts at every boot.",
+          "If it asks for your password, that's to open Multi-Compute LLM's ports in the firewall."],
+  win: ["<b>NVIDIA GPU?</b> Update its driver first: it needs <b>driver 551.61 or newer</b> (CUDA 12.4+), and the latest is best. Get it from <a href=\"https://www.nvidia.com/en-us/drivers/\" target=\"_blank\">nvidia.com/drivers</a> (laptops: pick the \"(Notebooks)\" series; Studio or Game Ready both work), install, restart. Check in cmd with <code>nvidia-smi</code>: \"CUDA Version\" must say 12.4 or higher. With an older driver the GPU is skipped and only the CPU is used.",
+        "Open <b>PowerShell</b> or <b>Command Prompt</b> as your normal user (Start menu → type PowerShell → Enter). Don't use \"Run as administrator\": it asks for that itself when needed.",
+        "Paste the command below and press Enter. It gets Python if needed, installs everything (NVIDIA GPUs are used automatically), and starts at every sign-in. The GPU download is several hundred MB.",
+        "When Windows asks for permission, click <b>Yes</b> (once for the firewall, and sometimes once more for the background task)."],
+  docker: ["<b>TrueNAS:</b> Apps → Discover Apps → the <b>⋮</b> menu (top right) → <b>Install via YAML</b>. Name it <code>multillm</code>.",
+           "Paste the YAML below and click <b>Save</b>. It downloads everything inside the container and joins by itself.",
+           "It runs on the <b>CPU only</b> (no GPU is passed in), capped at <b>10 GB RAM and 6 CPU threads</b> so the NAS's own apps keep running. Change <code>memory</code>/<code>cpus</code> to adjust. Any Docker host works the same way (<code>docker compose up -d</code>)."],
+  android: ["Install <b>Termux</b> from F-Droid (not the Play Store version).",
+            "Paste the command below into Termux and press Enter.",
+            "Leave Termux open and the phone plugged in. It works while Termux is running."],
+};
+document.querySelectorAll(".os-btn").forEach(b => b.onclick = () => { joinOS = b.dataset.os; render(); });
+
+document.getElementById("copy-join").onclick = () => copyText($("join-cmd").textContent, "Copied");
+
+function toast(msg, ms = 4000) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms); }
+
+async function api(path, body) {
+  const opts = { method: body ? "POST" : "GET", headers: { "Content-Type": "application/json" } };
+  if (token) opts.headers.Authorization = "Bearer " + token;
+  if (body) opts.body = JSON.stringify(body);
+  const r = await fetch(path, opts);
+  if (r.status === 401) {
+    const t = prompt("Cluster token (shown in the coordinator's terminal):");
+    if (t) { token = t.trim(); try { localStorage.setItem("multillm-token", token); } catch {} return api(path, body); }
+  }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+async function act(path, body, msg) {
+  try { state = await api(path, body); render(); if (msg) toast(msg); }
+  catch (e) { toast(e.message, 10000); }
+}
+
+const LINKS = {
+  local: { label: "this computer", cls: "good", tip: "No network hop" },
+  ethernet: { label: "Ethernet", cls: "good", tip: "Wired: gets priority for split layers and requests" },
+  wifi: { label: "Wi-Fi", cls: "warn", tip: "Wireless: used after wired devices" },
+  unknown: { label: "link unknown", cls: "", tip: "Treated like Wi-Fi" },
+  other: { label: "VPN / virtual", cls: "", tip: "Lowest priority" },
+};
+const firewallFix = (platform) => platform === "win32" || platform === ""
+  ? "Windows: paste the Windows command from Add a device into PowerShell or Command Prompt again, and click Yes when Windows asks. It removes the rules blocking Multi-Compute LLM and allows its programs.\nMac: paste the Mac command from Add a device into Terminal again and enter the Mac's password when asked."
+  : platform === "darwin"
+  ? "System Settings > Network > Firewall > Options: allow incoming connections for python3 and ggml-rpc-server"
+  : "Fedora/RHEL (firewalld):\nsudo firewall-cmd --permanent --add-port=48601-48602/tcp --add-port=50052/tcp --add-port=48552/udp && sudo firewall-cmd --reload\n\nUbuntu/Debian (ufw):\nsudo ufw allow 48601:48602/tcp && sudo ufw allow 50052/tcp && sudo ufw allow 48552/udp";
+const linkChip = (k) => { const l = LINKS[k] || LINKS.unknown; return `<span class="chip ${l.cls}" title="${l.tip}">${l.label}</span>`; };
+
+// navigator.clipboard only exists on https/localhost pages; the dashboard is plain http on the LAN.
+function copyText(text, msg) {
+  const fallback = () => {
+    const t = document.createElement("textarea");
+    t.value = text; t.style.position = "fixed"; t.style.opacity = "0";
+    document.body.appendChild(t); t.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch {}
+    t.remove();
+    if (ok) toast(msg); else prompt("Copy this command:", text);
+  };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => toast(msg), fallback);
+  else fallback();
+}
+
+// Redrawing every 2 s used to wipe out text the user was selecting. Only touch the DOM when the
+// content changed and nothing inside is selected.
+function selectionIn(el) {
+  const sel = window.getSelection();
+  return sel && !sel.isCollapsed && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer);
+}
+function setHTML(id, html, hold) {
+  const el = $(id);
+  if (hold || el._html === html || selectionIn(el)) return;
+  el._html = html; el.innerHTML = html;
+}
+
+function joinCommand(os) {
+  const addr = state.addresses[0] || "COORDINATOR-IP", base = `http://${addr}:${state.port}`;
+  const tok = state.token || "<token>";
+  if (os === "win") return `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm ${base}/install.ps1))) ${tok}"`;
+  if (os === "docker") return `services:
+  multillm:
+    image: python:3.12-slim
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - multillm-data:/root/.multillm
+    deploy:
+      resources:
+        limits:
+          cpus: "6"
+          memory: 10G
+    command:
+      - sh
+      - -c
+      - >-
+        apt-get update -qq && apt-get install -y -qq libgomp1 >/dev/null &&
+        python -c "import io,urllib.request,zipfile; zipfile.ZipFile(io.BytesIO(urllib.request.urlopen('${base}/multillm.zip').read())).extractall('/opt')" &&
+        cd /opt/MultiLLM && python -m multillm install --backend cpu &&
+        exec python -m multillm agent --token ${tok} --join ${addr}:${state.port} --name truenas --device CPU --threads 6 --link ethernet
+volumes:
+  multillm-data: {}`;
+  if (os === "android") return `pkg install -y curl >/dev/null 2>&1; curl -fsSL ${base}/install.sh | sh -s -- ${tok}`;
+  return `curl -fsSL ${base}/install.sh | sh -s -- ${tok}`;
+}
+const osOf = (n) => ({ win32: "win", darwin: "mac", android: "android" })[n.system?.platform] || "linux";
+// versions before 0.2.0 can't update themselves from the dashboard
+const canSelfUpdate = (v) => { const [a, b] = String(v || "0.0").split(".").map(Number); return a > 0 || b >= 2; };
+
+function ago(t) { const s = Date.now() / 1000 - t; return s < 90 ? Math.round(s) + "s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago"; }
+function dropInfo(n) {
+  if (n.heard_blocked) return `<div class="small err"><b>Multi-Compute LLM is running on this device</b> (it's announcing itself on the network), but this computer can't connect to it. Its firewall is blocking Multi-Compute LLM. Fix it once on that device:</div><pre>${esc(firewallFix(n.system?.platform || ""))}</pre>`;
+  const last = (n.drops || [])[n.drops.length - 1];
+  if (!last) return "";
+  const cls = n.online ? "muted" : "err";
+  const when = n.online ? `Dropped ${n.drops_24h}× in the last 24 h. Last time ${ago(last.at)}${last.back_at ? ", back after " + Math.max(1, Math.round((last.back_at - last.at) / 60)) + " min" : ""}.`
+                        : `Offline since ${ago(last.at)}${n.drops_24h > 1 ? " (dropped " + n.drops_24h + "× in the last 24 h)" : ""}.`;
+  return `<div class="small ${cls}">${esc(when)} ${esc(last.reason)}</div>`;
+}
+
+function nodeCard(n) {
+  const s = n.system || {}, rpc = n.rpc || {}, serve = n.serve || {};
+  const used = s.ram_total ? 1 - s.ram_free / s.ram_total : 0;
+  const gpus = (n.devices || []).filter(d => !/^CPU/.test(d.id));
+  const via = (n.via || []).filter(v => v !== "local").map(v => `<span class="chip">${v === "broadcast" ? "found on network" : v === "join" ? "checked in" : "added by address"}</span>`).join("");
+  const link = linkChip(n.link);
+  const others = (n.interfaces || []).filter(i => i.address !== n.host && i.kind !== "other")
+    .map(i => `${LINKS[i.kind]?.label || i.kind} ${esc(i.address)}`).join(", ");
+  const sState = serve.state || "stopped";
+  const sChip = { ready: "good", error: "bad", loading: "warn", downloading: "warn" }[sState] || "";
+  const dl = n.download && n.download.total ? ` ${Math.round(100 * n.download.done / n.download.total)}%` : "";
+  const models = (state.models || []).map(m => `<option ${routeModel[n.id] === m.name ? "selected" : ""}>${esc(m.name)}</option>`).join("");
+  const canSplit = n.online && n.reachable && !n.paused && (n.local ? true : rpc.available);
+  return `<div class="node ${n.online ? "" : "off"}">
+    <div class="row">
+      ${n.local ? "" : `<label class="check" title="Use in split model"><input type="checkbox" data-pick="${esc(n.id)}" ${splitPick.has(n.id) ? "checked" : ""} ${canSplit ? "" : "disabled"}></label>`}
+      <span class="dot ${n.online ? "on" : ""}"></span>
+      <span class="name">${esc(n.name || n.id)}</span>
+      <span class="muted small grow">${esc(s.os)} · ${esc(n.host)}${others ? ` <span title="other links">(also ${others})</span>` : ""}</span>
+      ${link}${via}
+    </div>
+    <div class="small muted">${esc(s.cpu)} · ${s.cores || "?"} cores${gpus.length ? " · " + gpus.map(g => esc(g.name) + " (" + Math.round(g.free_mib / 1024) + " GB free)").join(", ") : ""}</div>
+    <div class="row small"><span style="width:150px">RAM ${gb(s.ram_free)} free / ${gb(s.ram_total)}</span><div class="bar grow"><i style="width:${(used * 100).toFixed(0)}%"></i></div></div>
+    <div class="row small">
+      ${n.local ? `<span class="chip">devices used directly</span>` : `<span class="chip ${rpc.running ? "good" : ""}">rpc ${rpc.available ? (rpc.running ? "on :" + rpc.port : "idle") : "not built"}</span>`}
+      <span class="chip ${sChip}">serving ${serve.model && sState !== "stopped" ? esc(serve.model.replace(/\.gguf$/, "")) + " · " : ""}${sState}${dl}</span>
+      ${n.llama_version && state.llama_version && n.llama_version !== state.llama_version ? `<span class="chip bad" title="llama.cpp versions must match for split mode">llama.cpp ${esc(n.llama_version)} ≠ ${esc(state.llama_version)}</span>` : ""}
+      <span class="grow"></span>
+      ${n.paused ? `<span class="chip warn">paused: not doing any work</span>` : ""}
+      ${n.online && n.version !== state.version ? `<span class="chip bad">old version ${esc(n.version || "?")}</span>` : ""}
+      ${n.paused ? "" : serve.running || sState === "downloading"
+        ? `<button data-route-stop="${esc(n.id)}">Stop serving</button>`
+        : `<select data-route-model="${esc(n.id)}" ${n.online && models ? "" : "disabled"} style="max-width:180px">${models || "<option>no models</option>"}</select>
+           <button data-route-start="${esc(n.id)}" ${n.online && models && serve.available ? "" : "disabled"} title="${serve.available ? "Run this model on this device alone" : "llama-server not built on this device"}">Serve</button>`}
+      ${n.online && n.version !== state.version && canSelfUpdate(n.version) ? `<button class="primary" data-update="${esc(n.id)}" title="This device runs Multi-Compute LLM ${esc(n.version || "?")}; the coordinator runs ${esc(state.version)}.">Update</button>` : ""}
+      ${!n.online ? "" : n.paused
+        ? `<button class="primary" data-resume="${esc(n.id)}" title="Let this device take work again">Resume</button>`
+        : `<button data-pause="${esc(n.id)}" title="Stop all work on this device and free its memory. It stays listed so you can resume it.">Pause</button>`}
+      ${n.local ? "" : `<button data-forget="${esc(n.id)}" title="Remove from list">✕</button>`}
+    </div>
+    ${n.gpu_warning ? `<div class="small err"><b>GPU not used:</b> ${esc(n.gpu_warning)}</div>` : ""}
+    ${n.online && !n.reachable ? `<div class="small err">Checks in, but this computer can't connect back to it, so it can't take work. Its firewall is blocking Multi-Compute LLM. Fix it once on that device:</div><pre>${esc(firewallFix(s.platform))}</pre><button data-copy-text="${esc(firewallFix(s.platform).split("\n").filter(l => l && !/:$/.test(l)).join("\n"))}">Copy firewall command</button>` : ""}
+    ${n.online && n.version !== state.version && !canSelfUpdate(n.version) ? `<div class="small warn">This device runs an early Multi-Compute LLM (${esc(n.version || "?")}) that can't update itself. Paste the update command into a terminal on it once. After that, it updates from the dashboard. <button data-copy-update="${esc(osOf(n))}">Copy update command</button></div>` : ""}
+    ${serve.error ? `<pre class="err">${esc(serve.error)}</pre>` : ""}
+    ${dropInfo(n)}
+  </div>`;
+}
+
+function render() {
+  if (!state) return;
+  const online = state.nodes.filter(n => n.online);
+  if (!splitPickInit) { online.filter(n => !n.local).forEach(n => splitPick.add(n.id)); splitPickInit = online.length > 0; }
+  $("hdr-nodes").innerHTML = `<b>${online.length}</b> device${online.length === 1 ? "" : "s"} online`;
+  $("hdr-mem").innerHTML = `<b>${gb(online.reduce((a, n) => a + (n.system?.ram_free || 0), 0))}</b> free memory`;
+  $("hdr-model").innerHTML = state.backends.length ? `serving <b>${state.backends.map(b => esc(b.model) + (b.kind === "split" ? " (split)" : " on " + esc(b.name))).join(", ")}</b>` : "no model running";
+  const wired = online.filter(n => n.link === "ethernet").length, wifi = online.filter(n => n.link === "wifi").length;
+  $("hdr-nodes").innerHTML += ` <span class="small">(${wired} wired, ${wifi} Wi-Fi)</span>`;
+  $("hdr-ver").textContent = `multillm ${state.version} · llama.cpp ${state.llama_version || "?"}`;
+
+  const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest("#nodes select");
+  setHTML("nodes", state.nodes.map(nodeCard).join("") || `<div class="muted">No devices yet.</div>`, focused);
+
+  const addr = state.addresses[0] || "THIS-COMPUTER-IP";
+  const base = `http://${addr}:${state.port}`, tok = state.token || "<token>";
+  const cmd = joinCommand(joinOS);
+  if ($("join-cmd").textContent !== cmd && !selectionIn($("join-cmd"))) $("join-cmd").textContent = cmd;
+  $("join-steps").innerHTML = JOIN_STEPS[joinOS].map(x => `<li>${x}</li>`).join("");
+  $("join-after").innerHTML = joinOS === "docker"
+    ? "It appears in <b>Devices</b> about a minute after the app starts (it installs itself on first start). To remove it, delete the app in TrueNAS."
+    : joinOS === "android"
+    ? "The phone appears in <b>Devices</b> within a few seconds and stays while Termux is running."
+    : "When it says <b>Done</b>, the device appears in <b>Devices</b> within a few seconds and starts by itself from now on. You can close the window. Running the command again on a device that's already added is safe; it updates it.";
+  document.querySelectorAll(".os-btn").forEach(b => b.classList.toggle("primary", b.dataset.os === joinOS));
+
+  $("models").innerHTML = state.models.length
+    ? state.models.map(m => `<tr><td>${esc(m.name)}</td><td class="muted" style="text-align:right">${gb(m.size)}</td></tr>`).join("")
+    : `<tr><td class="muted">No .gguf files yet. Download one below or drop it into ~/.multillm/models.</td></tr>`;
+  $("pulls").innerHTML = Object.entries(state.pulls).filter(([, p]) => p.state !== "done").map(([name, p]) =>
+    `<div class="${p.state === "error" ? "err" : "muted"}">${esc(name)}: ${p.state === "error" ? esc(p.error) : (p.total ? Math.round(100 * p.done / p.total) + "% of " + gb(p.total) : gb(p.done))}</div>`).join("");
+
+  const sm = $("split-model"), cur = sm.value;
+  sm.innerHTML = state.models.map(m => `<option>${esc(m.name)}</option>`).join("") || "<option value=''>no models</option>";
+  if (cur && state.models.some(m => m.name === cur)) sm.value = cur;
+  const sp = state.split, st = sp.state, run = state.run || {};
+  const single = run.mode === "single" || run.mode === "deciding";
+  const sst = run.mode === "deciding" ? "deciding" : run.serve_state;
+  $("split-start").disabled = !state.models.length || st === "preparing" || st === "loading" || sst === "deciding" || sst === "loading" || sst === "downloading";
+  $("split-stop").disabled = st === "stopped" && !run.mode;
+  if (single) {
+    let h = `<span class="chip ${({ready:"good",error:"bad"})[sst] || "warn"}">${esc(sst === "deciding" ? "choosing a machine" : sst || "starting")}${sst === "downloading" && run.download_pct != null ? " " + run.download_pct + "%" : ""}</span> ${esc(run.model || "")}`;
+    if (run.node_name) h += ` <span class="muted">on <b>${esc(run.node_name)}</b> alone</span>`;
+    if (run.reason) h += `<div class="muted" style="margin-top:6px">${esc(run.reason)}</div>`;
+    if (sst === "downloading") h += `<div class="muted">Copying the model to ${esc(run.node_name)} first (only the first time).</div>`;
+    if (run.notice) h += `<div class="warn">${esc(run.notice)}</div>`;
+    if (run.serve_error) h += `<pre class="err">${esc(run.serve_error)}</pre>`;
+    setHTML("split-status", h);
+    renderChatModels();
+    return;
+  }
+  let html = `<span class="chip ${({ready:"good",error:"bad",loading:"warn",preparing:"warn"})[st] || ""}">${st}</span> `;
+  if (sp.model && st !== "stopped") html += esc(sp.model);
+  if (st === "ready" && sp.ready_at) html += ` <span class="muted">· loaded in ${Math.round(sp.ready_at - sp.started)}s</span>`;
+  if (sp.devices && sp.devices.length) html += `<table style="margin-top:6px">${sp.devices.map(d => {
+      const n = state.nodes.find(x => x.id === d.node);
+      return `<tr><td>${esc(n ? n.name : d.node)}</td><td><span class="chip ${d.kind === "GPU" ? "good" : ""}">${esc(d.kind || "")}</span> ${linkChip(d.link)}</td><td style="text-align:right">${d.share_mib ? (d.share_mib / 1024).toFixed(1) + " GB of model" : (d.free_mib / 1024).toFixed(1) + " GB free"}${d.layers ? ` <span class="muted">· layers ${d.layers[0]}–${d.layers[1]}</span>` : ""}</td></tr>`;
+    }).join("")}</table>`;
+  if (sp.skipped && sp.skipped.length && st !== "stopped") html += `<div class="muted">${esc(sp.skip_reason || "Not needed (the model fits on faster devices).")} Left out: ${sp.skipped.map(esc).join(", ")}</div>`;
+  if (run.reason && st !== "stopped") html += `<div class="muted">${esc(run.reason)}</div>`;
+  if (run.notice && st !== "stopped") html += `<div class="warn">${esc(run.notice)}</div>`;
+  if (sp.notice) html += `<div class="warn">${esc(sp.notice)}</div>`;
+  if (sp.warning) html += `<div class="warn">${esc(sp.warning)}</div>`;
+  if (sp.error) html += `<pre class="err">${esc(sp.error)}</pre>`;
+  else if (sp.log && st === "loading") html += `<details><summary>loading log</summary><pre>${esc(sp.log)}</pre></details>`;
+  setHTML("split-status", html);
+  renderChatModels();
+}
+
+function renderEvents() {
+  const ev = (state.events || []).slice().reverse().slice(0, 12);
+  setHTML("events", ev.length ? ev.map(e => `<div>${new Date(e.at * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})} · ${esc(e.text)}</div>`).join("") : "Nothing yet.");
+}
+
+function renderChatModels() {
+  renderEvents();
+
+  const cm = $("chat-model"), cc = cm.value, ids = [...new Set(state.backends.map(b => b.model))];
+  cm.innerHTML = ids.map(id => `<option>${esc(id)}</option>`).join("") || "<option value=''>start a model first</option>";
+  if (cc && ids.includes(cc)) cm.value = cc;
+  $("chat-send").disabled = busy || !ids.length;
+}
+
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset.pick) { t.checked ? splitPick.add(t.dataset.pick) : splitPick.delete(t.dataset.pick); }
+  if (t.dataset.routeModel) routeModel[t.dataset.routeModel] = t.value;
+});
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.dataset.routeStart) {
+    const sel = document.querySelector(`[data-route-model="${CSS.escape(t.dataset.routeStart)}"]`);
+    act("/api/route/start", { node: t.dataset.routeStart, model: sel.value, ctx: 4096 }, "Starting… the device downloads the model if it doesn't have it");
+  }
+  if (t.dataset.routeStop) act("/api/route/stop", { node: t.dataset.routeStop });
+  if (t.dataset.forget) act("/api/nodes/forget", { id: t.dataset.forget });
+  if (t.dataset.pause) act("/api/node/pause", { node: t.dataset.pause }, "Paused");
+  if (t.dataset.copyText) copyText(t.dataset.copyText, "Copied");
+  if (t.dataset.copyUpdate) copyText(joinCommand(t.dataset.copyUpdate), "Copied. Paste it into a terminal on that device");
+  if (t.dataset.update) act("/api/node/update", { node: t.dataset.update }, "Updating… the device restarts in a few seconds");
+  if (t.dataset.resume) act("/api/node/resume", { node: t.dataset.resume }, "Resumed");
+});
+$("add-form").onsubmit = (e) => { e.preventDefault(); const h = $("add-host").value.trim(); if (h) act("/api/nodes/add", { host: h }, "Added " + h).then(() => $("add-host").value = ""); };
+$("pull-form").onsubmit = (e) => { e.preventDefault(); const u = $("pull-url").value.trim(); if (u) act("/api/models/pull", { url: u }, "Downloading…").then(() => $("pull-url").value = ""); };
+$("split-start").onclick = () => {
+  const nodes = state.nodes.filter(n => n.online && !n.local && splitPick.has(n.id)).map(n => n.id);
+  const mode = $("split-mode").value;
+  act("/api/run/start", { model: $("split-model").value, nodes, ctx: +$("split-ctx").value, use_local: $("split-local").checked, mode },
+      mode === "auto" ? "Choosing where to run it…" : "Sending layers to the devices…");
+};
+$("split-mode").value = savedMode;
+$("split-mode").onchange = () => { try { localStorage.setItem("multillm-run-mode", $("split-mode").value); } catch {} };
+$("split-stop").onclick = () => act("/api/run/stop", {});
+
+function drawChat() {
+  $("chat-log").innerHTML = chat.map(m => `<div class="msg ${m.role}">${esc(m.content) || "…"}${m.meta ? `<div class="meta">${esc(m.meta)}</div>` : ""}</div>`).join("");
+  $("chat-log").scrollTop = 1e9;
+}
+$("chat-clear").onclick = () => { chat = []; drawChat(); };
+$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("chat-form").requestSubmit(); } });
+$("chat-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("chat-input").value.trim(); if (!text || busy) return;
+  $("chat-input").value = ""; busy = true; render();
+  chat.push({ role: "user", content: text });
+  const reply = { role: "assistant", content: "" }; chat.push(reply); drawChat();
+  const t0 = performance.now(); let tokens = 0, first = 0;
+  try {
+    const headers = { "Content-Type": "application/json" }; if (token) headers.Authorization = "Bearer " + token;
+    const r = await fetch("/v1/chat/completions", { method: "POST", headers, body: JSON.stringify({
+      model: $("chat-model").value, stream: true,
+      messages: chat.filter(m => m !== reply).map(({ role, content }) => ({ role, content })) }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const backend = r.headers.get("X-MultiLLM-Backend") || "";
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+        try { const d = JSON.parse(line.slice(6)).choices?.[0]?.delta?.content; if (d) { if (!first) first = performance.now(); reply.content += d; tokens++; drawChat(); } } catch {}
+      }
+    }
+    const secs = (performance.now() - (first || t0)) / 1000;
+    reply.meta = `${backend.replace(":", " · ")} · ${tokens} tokens · ${secs > 0 ? (tokens / secs).toFixed(1) : "–"} tok/s`;
+  } catch (err) { reply.content = "⚠ " + err.message; }
+  busy = false; drawChat(); render();
+};
+
+async function refresh() { try { state = await api("/api/state"); render(); } catch (e) { $("hdr-nodes").textContent = "coordinator unreachable"; } }
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>
