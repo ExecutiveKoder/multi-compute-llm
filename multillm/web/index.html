@@ -67,6 +67,8 @@ td { padding: 4px 6px 4px 0; border-top: 1px solid var(--line); }
 .toast.show { opacity: 1; }
 ol.steps { margin: 0 0 6px; padding-left: 20px; } ol.steps li { margin: 3px 0; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .link-btn { background: none; border: none; padding: 0 4px; color: var(--muted, #888); cursor: pointer; font-size: 14px; }
+  .link-btn:hover { color: inherit; }
 </style>
 </head>
 <body>
@@ -307,6 +309,7 @@ function nodeCard(n) {
       ${n.local ? "" : `<label class="check" title="Use in split model"><input type="checkbox" data-pick="${esc(n.id)}" ${splitPick.has(n.id) ? "checked" : ""} ${canSplit ? "" : "disabled"}></label>`}
       <span class="dot ${n.online ? "on" : ""}"></span>
       <span class="name">${esc(n.name || n.id)}</span>
+      <button class="link-btn" data-rename="${esc(n.id)}" data-current="${esc(n.name || "")}" data-own="${esc(n.own_name || "")}" title="Rename this device${n.own_name && n.own_name !== n.name ? ` (its own name is ${esc(n.own_name)})` : ""}">✎</button>
       <span class="muted small grow">${esc(s.os)} · ${esc(n.host)}${others ? ` <span title="other links">(also ${others})</span>` : ""}</span>
       ${link}${via}
     </div>
@@ -434,6 +437,10 @@ document.addEventListener("click", (e) => {
   if (t.dataset.routeStop) act("/api/route/stop", { node: t.dataset.routeStop });
   if (t.dataset.forget) act("/api/nodes/forget", { id: t.dataset.forget });
   if (t.dataset.pause) act("/api/node/pause", { node: t.dataset.pause }, "Paused");
+  if (t.dataset.rename) {
+    const name = prompt(`New name for this device (leave empty to use its own name, ${t.dataset.own || "its hostname"}):`, t.dataset.current);
+    if (name !== null) act("/api/node/rename", { node: t.dataset.rename, name: name.trim() }, name.trim() ? "Renamed" : "Back to its own name");
+  }
   if (t.dataset.copyText) copyText(t.dataset.copyText, "Copied");
   if (t.dataset.copyUpdate) copyText(joinCommand(t.dataset.copyUpdate), "Copied. Paste it into a terminal on that device");
   if (t.dataset.update) act("/api/node/update", { node: t.dataset.update }, "Updating… the device restarts in a few seconds");

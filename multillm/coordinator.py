@@ -87,6 +87,11 @@ class Coordinator:
         self.nodes: dict[str, Node] = {}
         self.lock = threading.RLock()
         self.manual_path = HOME / "nodes.json"
+        self.names_path = HOME / "names.json"  # display names you gave devices, by device id
+        try:
+            self.names: dict[str, str] = json.loads(self.names_path.read_text())
+        except (OSError, ValueError):
+            self.names = {}
         self.stop_event = threading.Event()
         self.agent = (Agent(token, api_port=AGENT_PORT, rpc_autostart=False, local=True, rpc_host="127.0.0.1")
                       if with_agent else None)
@@ -112,6 +117,30 @@ class Coordinator:
         except (OSError, ValueError):
             return []
 
+    def apply_name(self, status: dict) -> dict:
+        """Show the name you gave a device everywhere (cards, layers, events); keep its own as `own_name`."""
+        own = status.get("own_name") or status.get("name")
+        name = self.names.get(status.get("id", ""))
+        return {**status, "own_name": own, "name": name or own}
+
+    def rename(self, node_id: str, name: str) -> None:
+        name = " ".join(str(name or "").split())[:40]
+        with self.lock:
+            node = self.nodes.get(node_id)
+            if not node:
+                raise RuntimeError(f"unknown device {node_id}")
+            old = node.status.get("name", node_id)
+            if name and name != node.status.get("own_name"):
+                self.names[node_id] = name
+            else:
+                self.names.pop(node_id, None)  # empty (or its own name): back to the device's hostname
+            ensure_dirs()
+            self.names_path.write_text(json.dumps(self.names, indent=2))
+            node.status = self.apply_name(node.status)
+            new = node.status.get("name", node_id)
+        if new != old:
+            self.event(f"Renamed {old} to {new}")
+
     def save_manual(self, entries: list[str]) -> None:
         ensure_dirs()
         self.manual_path.write_text(json.dumps(sorted(set(entries)), indent=2))
@@ -124,6 +153,7 @@ class Coordinator:
             if node is None:
                 node = self.nodes[status["id"]] = Node(status["id"], host, int(status["api_port"]))
             node.api_port = int(status["api_port"])
+            status = self.apply_name(status)
             node.status, node.last_seen, node.error = status, now(), ""
             node.host_ok[host] = now()
             node.choose_host()
@@ -1355,6 +1385,8 @@ class Coordinator:
                                 raise RuntimeError("This device's Multi-Compute LLM is too old to update itself. Run the "
                                                    "join command from 'Add a device' on it once.") from None
                             raise
+                    elif path == "/api/node/rename":
+                        coord.rename(str(body.get("node")), str(body.get("name") or ""))
                     elif path in ("/api/node/pause", "/api/node/resume"):
                         coord.call(coord.node(str(body.get("node"))), "/" + path.rsplit("/", 1)[1])
                     elif path == "/api/rpc/stop":

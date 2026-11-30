@@ -244,6 +244,7 @@ Measured on a home cluster (gigabit Ethernet, one Mac on Wi-Fi):
 | Keep a device out of one model | Untick its checkbox before **Start**. |
 | Update a device | **Update** on its card. It downloads the coordinator's version and restarts in a few seconds. |
 | Stop or remove a device's service | On the device: `python3 -m multillm service stop` / `start` / `status` / `uninstall`. |
+| Rename a device | **✎** next to its name. The name shows everywhere on the dashboard; leave it empty to go back to the device's own name. |
 | Remove a device from the list | **✕** on its card. |
 | Find the token again | It's in the dashboard's join commands, or `cat ~/.multillm/token` on the coordinator. |
 | See what happened | **Recent events** on the dashboard lists every drop, reload and placement decision. |
