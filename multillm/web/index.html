@@ -152,7 +152,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
         <li>Paste these two values, then click <b>Save</b>:</li>
       </ol>
       <div class="kv"><span class="small muted">URL</span><code id="owui-url"></code><button data-copy-owui="url">Copy</button></div>
-      <div class="kv"><span class="small muted">API key</span><code id="owui-key"></code><button data-copy-owui="key">Copy</button></div>
+      <div class="kv"><span class="small muted">API key</span><code id="owui-key"></code><button id="owui-reveal">Reveal</button><button data-copy-owui="key">Copy</button></div>
       <ol class="small steps" start="4">
         <li>Start a model here (<b>Run a model</b> → <b>Start</b>). It appears in Open WebUI's model picker (top left of a new chat) under the same name.</li>
       </ol>
@@ -181,6 +181,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const gb = (b) => b ? (b / 2**30).toFixed(1) + " GB" : "—";
+let owuiReveal = false;
 let token = ""; try { token = localStorage.getItem("multillm-token") || ""; } catch {}
 let state = null, splitPick = new Set(), splitPickInit = false, chat = [], busy = false;
 const routeModel = {};
@@ -382,7 +383,10 @@ function render() {
   const owui = { url: `${base}/v1`, key: tok,
     curl: `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \\\n  -d '{"model": "${state.backends[0] ? state.backends[0].model : "MODEL-NAME"}", "messages": [{"role": "user", "content": "Hello!"}]}'` };
   window.OWUI = owui;
-  for (const [id, v] of [["owui-url", owui.url], ["owui-key", owui.key], ["owui-docker", `http://host.docker.internal:${state.port}/v1`], ["owui-curl", owui.curl]])
+  // The key stays hidden on screen until "Reveal" (Copy always copies the real one).
+  const shown = (text) => owuiReveal ? text : text.split(tok).join("•".repeat(16));
+  $("owui-reveal").textContent = owuiReveal ? "Hide" : "Reveal";
+  for (const [id, v] of [["owui-url", owui.url], ["owui-key", shown(owui.key)], ["owui-docker", `http://host.docker.internal:${state.port}/v1`], ["owui-curl", shown(owui.curl)]])
     if ($(id).textContent !== v && !selectionIn($(id))) $(id).textContent = v;
   const cmd = joinCommand(joinOS);
   if ($("join-cmd").textContent !== cmd && !selectionIn($("join-cmd"))) $("join-cmd").textContent = cmd;
@@ -470,6 +474,7 @@ document.addEventListener("click", (e) => {
     if (name !== null) act("/api/node/rename", { node: t.dataset.rename, name: name.trim() }, name.trim() ? "Renamed" : "Back to its own name");
   }
   if (t.dataset.copyText) copyText(t.dataset.copyText, "Copied");
+  if (t.id === "owui-reveal") { owuiReveal = !owuiReveal; render(); }
   if (t.dataset.copyOwui && window.OWUI) copyText(window.OWUI[t.dataset.copyOwui], "Copied. Paste it into Open WebUI");
   if (t.dataset.copyUpdate) copyText(joinCommand(t.dataset.copyUpdate), "Copied. Paste it into a terminal on that device");
   if (t.dataset.update) act("/api/node/update", { node: t.dataset.update }, "Updating… the device restarts in a few seconds");
