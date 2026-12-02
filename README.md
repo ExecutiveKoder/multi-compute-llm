@@ -20,6 +20,13 @@ memory, and serves it through an **OpenAI-compatible API**, so you can chat with
 
 > Everything runs on your own network. Nothing is sent to the cloud.
 
+### ▶ Watch the walkthrough
+
+[![I Turned My Old Laptops Into One Giant AI Server — watch on YouTube](https://img.youtube.com/vi/hYo-rAxuGM0/maxresdefault.jpg)](https://www.youtube.com/watch?v=hYo-rAxuGM0)
+
+How it works, the install, Open WebUI with free web search, and real benchmarks (an 80B model across
+six machines): [watch on YouTube](https://www.youtube.com/watch?v=hYo-rAxuGM0).
+
 ---
 
 ## Contents
