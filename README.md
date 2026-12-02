@@ -107,7 +107,7 @@ dashboard in a browser.
 
 ## 2. Add your devices
 
-In the dashboard, open **Add a device**, pick the device's system, click **Copy command**, and paste
+In the dashboard's sidebar, open **Add a device**, pick the device's system, click **Copy command**, and paste
 it on that device. The device appears on the dashboard within a few seconds and starts on its own at
 every boot or sign-in from then on.
 
@@ -310,6 +310,7 @@ Measured on a home cluster (gigabit Ethernet, one Mac on Wi-Fi):
 | "Not enough memory on the ticked devices" | Tick more devices, close apps on the Macs (they share RAM with their GPU), or pick a smaller model. |
 | A device keeps dropping | Usually Wi-Fi or sleep. Plug it in and use Ethernet. Windows laptops stay awake on AC power automatically. |
 | `& was unexpected at this time` on Windows | You pasted an old PowerShell-only command into Command Prompt. Use the command from the dashboard, which works in both. |
+| A chat app shows the model's `<think>` reasoning as text, or tool calls don't work | The model file has no proper chat template. Qwen3 files without one get Qwen's official template automatically (restart the model after updating). For other models, use a GGUF from the model's official repo. |
 | `CERTIFICATE_VERIFY_FAILED` on Windows | Handled automatically (it falls back to Windows' own `curl.exe`). Update to the latest version if you still see it. |
 | macOS: the device disappears minutes after install | A security agent (EDR) is removing it. See the note under [Add your devices](#2-add-your-devices). |
 
@@ -332,7 +333,37 @@ previous run).
 - The dashboard (from other machines), the API, device control and downloads all require the cluster
   token.
 - **llama.cpp's RPC port (50052) has no authentication.** Never expose these ports to the internet.
-- If you need remote access, use a VPN such as Tailscale or WireGuard.
+- If you need remote access, use a VPN such as Tailscale or WireGuard (see below).
+
+### Reach it from anywhere with Tailscale
+
+Open the dashboard's **Tailscale** page and click **Connect to Tailscale**. It installs Tailscale on
+the coordinator if needed and shows a **Sign in** button; approve the machine on Tailscale's page and
+you're done. (Or do it by hand: `curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`.)
+The **Open WebUI** page then shows a second URL,
+`http://<tailscale-ip>:8700/v1` (the coordinator's 100.x address), that works from any device on your tailnet: a laptop
+away from home, your phone, a cloud server running Open WebUI. Use the same API key (the cluster token).
+Nothing else changes: the coordinator already listens on every address, and the token is still required.
+
+**Coordinator in a Proxmox LXC:** an unprivileged container has no `/dev/net/tun`, so give it one first.
+The Connect button tells you when that's the case. On the Proxmox host, add these two lines to
+`/etc/pve/lxc/<id>.conf`, restart the container, then click Connect again:
+
+```
+lxc.cgroup2.devices.allow: c 10:200 rwm
+lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
+```
+
+- **Other devices time out** (and `journalctl -u tailscaled` on the coordinator shows `Drop: TCP{...:8700}
+  no rules matched`)? Your tailnet's access controls don't allow port 8700 to the coordinator. In the
+  admin console (Access controls), add a rule such as
+  `{"action": "accept", "src": ["autogroup:member"], "dst": ["<coordinator-100.x-ip>:8700"]}`.
+- Don't use Tailscale **Funnel** for this: it puts the API on the public internet.
+- Avoid **userspace mode** (`tailscaled --tun=userspace-networking`): tailnet connections then arrive
+  from `127.0.0.1` and can reach ports that only listen on localhost. If it's in use anyway, the
+  coordinator asks for the token from localhost too, and the dashboard shows a warning.
+- Behind a reverse proxy (`tailscale serve`, nginx, Caddy), requests carrying `X-Forwarded-For` or
+  `Tailscale-User-Login` always need the token, even though they reach the coordinator from localhost.
 
 ---
 

@@ -6,90 +6,259 @@
 <title>Multi-Compute LLM</title>
 <style>
 :root {
-  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e4e2db;
-  --accent: #2f6b4f; --accent-ink: #fff; --warn: #a15c00; --bad: #b3261e; --good: #2f7d4f;
-  --chip: #efede6; --code: #f1efe8;
+  --side-w: 248px; --hdr-h: 60px;
+  --bg: #f4f5f7; --panel: #ffffff; --panel-2: #f8f9fb; --ink: #14161a; --muted: #6b7280; --faint: #9ca3af;
+  --line: #e6e8ec; --line-2: #d9dce2;
+  --accent: #10a37f; --accent-2: #0d8a6b; --accent-ink: #ffffff; --accent-soft: rgba(16,163,127,.10);
+  --warn: #b45309; --warn-soft: rgba(217,119,6,.12); --bad: #dc2626; --bad-soft: rgba(220,38,38,.10);
+  --good: #059669; --good-soft: rgba(5,150,105,.12);
+  --chip: #f1f2f5; --code: #f3f4f6;
+  --shadow: 0 1px 2px rgba(16,24,40,.04), 0 1px 3px rgba(16,24,40,.06);
+  --shadow-lg: 0 12px 32px rgba(16,24,40,.12);
+  --r: 14px; --r-sm: 9px;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #151614; --panel: #1e1f1c; --ink: #ecebe6; --muted: #9b9a93; --line: #2f302c;
-    --accent: #6fbf95; --accent-ink: #10130f; --warn: #e0a33a; --bad: #f2867c; --good: #7fd19f;
-    --chip: #2a2b27; --code: #262723; }
+  :root {
+    --bg: #0b0d10; --panel: #13161a; --panel-2: #181b20; --ink: #e8eaed; --muted: #9097a1; --faint: #636a74;
+    --line: #23272e; --line-2: #2d323a;
+    --accent: #34d399; --accent-2: #6ee7b7; --accent-ink: #052e22; --accent-soft: rgba(52,211,153,.12);
+    --warn: #fbbf24; --warn-soft: rgba(251,191,36,.12); --bad: #f87171; --bad-soft: rgba(248,113,113,.12);
+    --good: #34d399; --good-soft: rgba(52,211,153,.12);
+    --chip: #1c2026; --code: #0f1215;
+    --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 1px 2px rgba(0,0,0,.4);
+    --shadow-lg: 0 16px 40px rgba(0,0,0,.55);
+  }
 }
 * { box-sizing: border-box; }
+html { -webkit-font-smoothing: antialiased; }
 body { margin: 0; background: var(--bg); color: var(--ink);
-  font: 14px/1.45 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; }
-header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line);
-  background: var(--panel); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
-header h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
-header .stat { color: var(--muted); font-size: 13px; }
-header .stat b { color: var(--ink); font-weight: 600; }
-main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; padding: 16px 20px;
-  max-width: 1400px; margin: 0 auto; }
-@media (max-width: 980px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
-section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
-section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
-.nodes { display: grid; gap: 10px; }
-.node { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
-.node.off { opacity: .55; }
+  font: 14px/1.5 "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+::selection { background: var(--accent-soft); }
+
+/* ---------- header ---------- */
+header { display: flex; align-items: center; gap: 14px; padding: 0 18px; height: var(--hdr-h);
+  background: color-mix(in srgb, var(--panel) 82%, transparent); backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px); border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; z-index: 4; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand .logo { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), #0ea5e9); box-shadow: 0 2px 10px var(--accent-soft); }
+.brand .logo svg { width: 18px; height: 18px; stroke: #fff; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+header h1 { font-size: 15.5px; margin: 0; font-weight: 650; letter-spacing: -.1px; white-space: nowrap; }
+.pills { display: flex; gap: 8px; margin-left: auto; align-items: center; min-width: 0; overflow: hidden; }
+.pill { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 99px;
+  background: var(--chip); border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.pill b { color: var(--ink); font-weight: 600; }
+.pill.model { max-width: 460px; overflow: hidden; text-overflow: ellipsis; }
+.pill .live { width: 7px; height: 7px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 0 var(--good);
+  animation: pulse 2s infinite; flex: none; }
+.pill .idle { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 55%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.burger { background: none; border: none; width: 36px; height: 36px; margin-left: -6px; border-radius: 10px;
+  display: grid; place-items: center; color: var(--muted); padding: 0; }
+.burger:hover { background: var(--chip); color: var(--ink); }
+.burger svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
+@media (max-width: 1100px) { .pill.mem { display: none; } }
+@media (max-width: 760px) { .pills .pill:not(.model) { display: none; } .pill.model { max-width: 46vw; } }
+
+/* ---------- sidebar ---------- */
+.side { position: fixed; top: var(--hdr-h); bottom: 0; left: 0; width: var(--side-w); background: var(--panel);
+  border-right: 1px solid var(--line); padding: 16px 12px; overflow-y: auto; z-index: 3;
+  display: flex; flex-direction: column; gap: 2px; transition: transform .22s cubic-bezier(.2,.8,.2,1); }
+body.side-closed .side { transform: translateX(-100%); }
+.side .group { font-size: 10.5px; text-transform: uppercase; letter-spacing: .9px; color: var(--faint);
+  padding: 16px 12px 6px; font-weight: 650; }
+.side .group:first-child { padding-top: 4px; }
+.side a { display: flex; align-items: center; gap: 11px; height: 38px; padding: 0 12px; border-radius: 10px; color: var(--muted);
+  text-decoration: none; font-size: 14px; font-weight: 500; transition: background .12s, color .12s; }
+.side a svg { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; }
+.side a:hover { background: var(--chip); color: var(--ink); }
+.side a.on { background: var(--accent-soft); color: var(--ink); }
+.side a.on svg { stroke: var(--accent); }
+.side a .badge { margin-left: auto; font-size: 11px; color: var(--muted); background: var(--chip); border-radius: 99px;
+  padding: 1px 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.side a.on .badge { background: var(--panel); }
+.side a .badge:empty { display: none; }
+.side a .badge.good { color: var(--good); background: var(--good-soft); }
+.side a .badge.warn { color: var(--warn); background: var(--warn-soft); }
+.side a .badge.bad { color: var(--bad); background: var(--bad-soft); }
+.side .foot { margin-top: auto; padding: 14px 12px 4px; font-size: 11px; color: var(--faint); border-top: 1px solid var(--line); }
+.scrim { display: none; }
+
+/* ---------- layout & pages ---------- */
+.layout { padding: 28px 32px 48px; margin-left: var(--side-w); transition: margin-left .22s cubic-bezier(.2,.8,.2,1); }
+.layout > main { max-width: 1120px; margin: 0 auto; }
+body.side-closed .layout { margin-left: 0; }
+main > section { display: none; animation: fade .18s ease; }
+main > section.on { display: block; }
+main > section.chat.on { display: flex; }
+@keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 24px 26px;
+  margin-bottom: 16px; box-shadow: var(--shadow); }
+section > h2:first-child { font-size: 22px; letter-spacing: -.3px; color: var(--ink); margin: 0 0 6px; font-weight: 700; text-transform: none; }
+section > h2:first-child + * { margin-top: 0; }
+section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); margin: 0 0 10px; font-weight: 650; }
+@media (max-width: 900px) {
+  .layout, body.side-closed .layout { margin-left: 0; padding: 16px 14px 32px; }
+  body:not(.side-open) .side { transform: translateX(-100%); }
+  body.side-open .side { box-shadow: var(--shadow-lg); }
+  body.side-open .scrim { display: block; position: fixed; inset: var(--hdr-h) 0 0 0; background: rgba(0,0,0,.4); z-index: 2; }
+  section { padding: 18px 16px; }
+}
+
+/* ---------- overview tiles ---------- */
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0 20px; }
+@media (max-width: 1000px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.tile { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.tile .k { font-size: 12px; color: var(--muted); font-weight: 500; display: flex; align-items: center; gap: 6px; }
+.tile .v { font-size: 24px; font-weight: 700; letter-spacing: -.5px; margin-top: 4px; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .v small { font-size: 14px; color: var(--muted); font-weight: 500; letter-spacing: 0; }
+.tile .s { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- device cards ---------- */
+.nodes { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); }
+@media (max-width: 560px) { .nodes { grid-template-columns: 1fr; } }
+.node { border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 12px; background: var(--panel-2);
+  transition: border-color .15s; min-width: 0; align-content: start; }
+.node:hover { border-color: var(--line-2); }
+.node.off { opacity: .6; }
+.node .top { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.avatar { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; flex: none;
+  background: var(--chip); border: 1px solid var(--line); position: relative; }
+.avatar svg { width: 20px; height: 20px; stroke: var(--muted); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.avatar .dot { position: absolute; right: -2px; bottom: -2px; width: 11px; height: 11px; border: 2px solid var(--panel-2); }
+.node .title { min-width: 0; flex: 1; }
+.node .title .name { display: flex; align-items: center; gap: 4px; }
+.node .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.node .spec { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.node .spec span { display: inline-flex; align-items: center; gap: 6px; }
+.node .spec svg { width: 14px; height: 14px; stroke: var(--faint); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.meter .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.meter .lbl b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.node .foot { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--line); }
+.node .pick { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+
+/* ---------- primitives ---------- */
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
-.name { font-weight: 600; font-size: 15px; }
+.name { font-weight: 650; font-size: 15px; letter-spacing: -.1px; }
 .muted { color: var(--muted); }
-.small { font-size: 12px; }
-.chip { background: var(--chip); border-radius: 99px; padding: 1px 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-.chip.good { color: var(--good); } .chip.bad { color: var(--bad); } .chip.warn { color: var(--warn); }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.small { font-size: 12.5px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; background: var(--chip); border-radius: 99px; padding: 2px 9px;
+  font-size: 11.5px; color: var(--muted); white-space: nowrap; font-weight: 500; line-height: 1.6; }
+.chip.good { color: var(--good); background: var(--good-soft); }
+.chip.bad { color: var(--bad); background: var(--bad-soft); }
+.chip.warn { color: var(--warn); background: var(--warn-soft); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; flex: none; }
 .dot.on { background: var(--good); }
-.bar { height: 6px; background: var(--chip); border-radius: 3px; overflow: hidden; }
-.bar > i { display: block; height: 100%; background: var(--accent); }
+.bar { height: 6px; background: var(--chip); border-radius: 99px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 70%, #0ea5e9));
+  border-radius: 99px; transition: width .4s ease; }
+.bar.hot > i { background: linear-gradient(90deg, var(--warn), var(--bad)); }
 button, select, input, textarea { font: inherit; color: var(--ink); }
-button { background: var(--chip); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
-button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-button:disabled { opacity: .5; cursor: default; }
-select, input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; max-width: 100%; }
-code, pre { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; background: var(--code); border-radius: 6px; }
-code { padding: 1px 5px; word-break: break-all; }
-pre { padding: 8px 10px; white-space: pre-wrap; word-break: break-all; margin: 6px 0; max-height: 160px; overflow: auto; }
+button { background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-sm); height: 32px; padding: 0 12px;
+  cursor: pointer; font-size: 13px; font-weight: 550; transition: background .12s, border-color .12s, transform .05s;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+button:hover:not(:disabled) { background: var(--chip); }
+button:active:not(:disabled) { transform: translateY(1px); }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+button.primary:hover:not(:disabled) { background: var(--accent-2); }
+button:disabled { opacity: .45; cursor: default; }
+button.icon { width: 32px; padding: 0; color: var(--muted); }
+button.icon:hover:not(:disabled) { color: var(--bad); }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible {
+  outline: none; box-shadow: 0 0 0 3px var(--accent-soft); border-color: var(--accent); }
+select, input, textarea { background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-sm); padding: 0 10px;
+  height: 34px; max-width: 100%; font-size: 13.5px; transition: border-color .12s, box-shadow .12s; }
+textarea { height: auto; padding: 9px 11px; }
+input[type="checkbox"] { height: auto; accent-color: var(--accent); }
+.node select { height: 32px; font-size: 13px; }
+code, pre { font: 12.5px/1.55 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); border-radius: 8px; }
+code { padding: 1px 6px; word-break: break-all; border: 1px solid var(--line); }
+pre { padding: 12px 14px; white-space: pre-wrap; word-break: break-all; margin: 8px 0; max-height: 220px; overflow: auto; border: 1px solid var(--line); }
 .err { color: var(--bad); } .warn { color: var(--warn); }
-.chat { display: flex; flex-direction: column; height: 560px; }
-.log { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 10px; }
-.msg { padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; word-wrap: break-word; max-width: 92%; }
-.msg.user { background: var(--accent); color: var(--accent-ink); align-self: flex-end; }
-.msg.assistant { background: var(--chip); align-self: flex-start; }
-.msg .meta { font-size: 11px; opacity: .7; margin-top: 4px; }
-.chat form { display: flex; gap: 8px; }
-.chat textarea { flex: 1; resize: none; height: 60px; }
-label.check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-td { padding: 4px 6px 4px 0; border-top: 1px solid var(--line); }
-.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg);
-  padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
-.toast.show { opacity: 1; }
-ol.steps { margin: 0 0 6px; padding-left: 20px; } ol.steps li { margin: 3px 0; }
-details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-  .link-btn { background: none; border: none; padding: 0 4px; color: var(--muted, #888); cursor: pointer; font-size: 14px; }
-  .link-btn:hover { color: inherit; }
-  .kv { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
-  .kv > span { width: 56px; flex: none; }
-  .kv > code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+main a { color: var(--accent); text-decoration: none; font-weight: 500; }
+main a:hover { text-decoration: underline; }
+.chat { flex-direction: column; height: calc(100vh - var(--hdr-h) - 76px); min-height: 440px; }
+.log { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 8px 2px 14px; }
+.msg { padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; max-width: 80%; line-height: 1.55; }
+.msg.user { background: var(--accent); color: var(--accent-ink); align-self: flex-end; border-bottom-right-radius: 4px; }
+.msg.assistant { background: var(--chip); align-self: flex-start; border-bottom-left-radius: 4px; }
+.msg .meta { font-size: 11px; opacity: .65; margin-top: 4px; }
+.chat form { display: flex; gap: 8px; align-items: flex-end; background: var(--panel-2); border: 1px solid var(--line-2);
+  border-radius: 14px; padding: 8px; }
+.chat form:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.chat textarea { flex: 1; resize: none; height: 52px; border: none; background: transparent; box-shadow: none !important; }
+.chat form button { height: 36px; }
+label.check { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+td { padding: 10px 8px 10px 0; border-top: 1px solid var(--line); }
+tr:first-child td { border-top: none; }
+.toast { position: fixed; bottom: 22px; left: 50%; transform: translate(-50%, 8px); background: var(--ink); color: var(--bg);
+  padding: 10px 16px; border-radius: 12px; font-size: 13px; font-weight: 500; opacity: 0; transition: opacity .2s, transform .2s;
+  pointer-events: none; max-width: 90vw; box-shadow: var(--shadow-lg); z-index: 10; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+ol.steps { margin: 8px 0 10px; padding-left: 0; list-style: none; counter-reset: s; }
+ol.steps li { margin: 8px 0; padding-left: 32px; position: relative; counter-increment: s; }
+ol.steps[start="4"] { counter-reset: s 3; }
+ol.steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent); font-size: 11.5px; font-weight: 700; display: grid; place-items: center; }
+details { margin-top: 10px; }
+details summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 500; padding: 4px 0; }
+details summary:hover { color: var(--ink); }
+.link-btn { background: none; border: none; height: auto; padding: 2px 4px; color: var(--faint); cursor: pointer; font-size: 13px; }
+.link-btn:hover:not(:disabled) { color: var(--ink); background: none; }
+.kv { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.kv > span { width: 72px; flex: none; }
+.kv > code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 7px 10px; font-size: 13px; }
+.os-btn { border-radius: 99px; }
+.form-grid { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > span { font-size: 12px; font-weight: 600; color: var(--muted); }
+.field select, .field input { width: 100%; }
+.status-box { margin-top: 18px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.status-box:empty { display: none; }
+.status-box table td { padding: 8px 8px 8px 0; }
 </style>
 </head>
 <body>
 <header>
-  <h1>Multi-Compute LLM</h1>
-  <span class="stat" id="hdr-nodes"></span>
-  <span class="stat" id="hdr-mem"></span>
-  <span class="stat" id="hdr-model"></span>
-  <span class="grow"></span>
-  <span class="stat small" id="hdr-ver"></span>
+  <button class="burger" id="burger" title="Show or hide the menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  <div class="brand"><div class="logo"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div><h1>Multi-Compute LLM</h1></div>
+  <div class="pills">
+    <span class="pill" id="hdr-nodes"></span>
+    <span class="pill mem" id="hdr-mem"></span>
+    <span class="pill model" id="hdr-model"></span>
+  </div>
+  <span id="hdr-ver" hidden></span>
 </header>
+<nav class="side" id="side">
+  <div class="group">Cluster</div>
+  <a href="#devices"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Devices<span class="badge" id="nb-devices"></span></a>
+  <a href="#run"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5.5 3.5-5.5 3.5z"/></svg>Run a model<span class="badge" id="nb-run"></span></a>
+  <a href="#models"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M4 12l8 4.5 8-4.5M4 16.5L12 21l8-4.5"/></svg>Models<span class="badge" id="nb-models"></span></a>
+  <a href="#chat"><svg viewBox="0 0 24 24"><path d="M20 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>Chat</a>
+  <div class="group">Connect</div>
+  <a href="#add"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Add a device</a>
+  <a href="#openwebui"><svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg>Open WebUI</a>
+  <a href="#search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Web search</a>
+  <a href="#tailscale"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Tailscale<span class="badge" id="nb-tailscale"></span></a>
+  <div class="foot" id="side-foot"></div>
+</nav>
+<div class="scrim" id="scrim"></div>
+<div class="layout">
 <main>
-  <div>
-    <section>
+    <section data-page="devices">
       <h2>Devices</h2>
+      <div class="small muted">Every machine lending its GPU, CPU and memory to the cluster.</div>
+      <div class="tiles" id="tiles"></div>
       <div class="nodes" id="nodes"></div>
     </section>
-    <section>
+    <section data-page="add">
       <h2>Add a device</h2>
       <div class="row small" style="margin-bottom:8px">
         <button data-os="mac" class="os-btn">Mac</button><button data-os="linux" class="os-btn">Linux</button>
@@ -109,7 +278,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
         <button class="primary">Add</button>
       </form>
     </section>
-    <section>
+    <section data-page="models">
       <h2>Models</h2>
       <table id="models"></table>
       <form class="row" id="pull-form" style="margin-top:10px">
@@ -118,31 +287,31 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
       </form>
       <div id="pulls" class="small"></div>
     </section>
-  </div>
-  <div>
-    <section>
+    <section data-page="run">
       <h2>Run a model</h2>
       <div class="small muted" style="margin-bottom:8px">Tick the devices it may use. <b>Auto</b> runs the model on one machine when it fits (by far the fastest) and only shares it across machines when it's too big for any one of them.</div>
-      <div class="row">
-        <select id="split-model" class="grow"></select>
-        <label class="small">ctx <input id="split-ctx" type="number" value="32768" min="2048" step="1024" style="width:90px" title="How much text the model can see at once (your messages + its replies + Open WebUI's system prompt). 32768 suits Open WebUI."></label>
+      <div class="form-grid" style="margin-top:16px">
+        <label class="field grow"><span>Model</span><select id="split-model"></select></label>
+        <label class="field" style="width:130px"><span>Context (tokens)</span><input id="split-ctx" type="number" value="32768" min="2048" step="1024" style="width:90px" title="How much text the model can see at once (your messages + its replies + Open WebUI's system prompt). 32768 suits Open WebUI." style="width:100%"></label>
       </div>
-      <div class="row" style="margin-top:8px">
-        <label class="check small"><input type="checkbox" id="split-local" checked> include this computer</label>
-        <label class="small grow">How to place it
-          <select id="split-mode" style="width:100%;margin-top:4px">
+      <div class="form-grid">
+        <label class="field grow"><span>How to place it</span>
+          <select id="split-mode">
             <option value="auto">Auto: one machine if it fits (fastest), otherwise share across the GPUs</option>
             <option value="spread">Always share across the ticked GPUs (spreads the load, ~10 words/s max)</option>
             <option value="fastest">Always split, on the fewest, fastest devices</option>
           </select></label>
+      </div>
+      <div class="row" style="margin-top:4px">
+        <label class="check small"><input type="checkbox" id="split-local" checked> Include this computer (the coordinator)</label>
         <span class="grow"></span>
         <button id="split-stop">Stop</button>
-        <button class="primary" id="split-start">Start</button>
+        <button class="primary" id="split-start" style="min-width:90px">Start</button>
       </div>
-      <div id="split-status" class="small" style="margin-top:8px"></div>
+      <div id="split-status" class="small status-box"></div>
       <details id="events-box" style="margin-top:10px"><summary>Recent events</summary><div id="events" class="small muted"></div></details>
     </section>
-    <section>
+    <section data-page="openwebui">
       <h2>Use with Open WebUI</h2>
       <div class="small muted" style="margin-bottom:8px">Any running model shows up in <a href="https://github.com/open-webui/open-webui" target="_blank">Open WebUI</a>
         (or any app with an "OpenAI-compatible" connection). Set it up once:</div>
@@ -152,6 +321,8 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
         <li>Paste these two values, then click <b>Save</b>:</li>
       </ol>
       <div class="kv"><span class="small muted">URL</span><code id="owui-url"></code><button data-copy-owui="url">Copy</button></div>
+      <div class="kv" id="owui-ts-row" style="display:none"><span class="small muted">Tailscale</span><code id="owui-ts"></code><button data-copy-owui="ts">Copy</button></div>
+      <div class="small muted" id="owui-ts-note" style="margin:-2px 0 6px"></div>
       <div class="kv"><span class="small muted">API key</span><code id="owui-key"></code><button id="owui-reveal">Reveal</button><button data-copy-owui="key">Copy</button></div>
       <ol class="small steps" start="4">
         <li>Start a model here (<b>Run a model</b> → <b>Start</b>). It appears in Open WebUI's model picker (top left of a new chat) under the same name.</li>
@@ -161,8 +332,10 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
         A message sent while a model is still loading waits for it, so the first reply can take a couple of minutes.</div>
       <details style="margin-top:6px"><summary class="small">Test it from a terminal</summary><pre id="owui-curl" class="small"></pre>
         <button data-copy-owui="curl">Copy</button></details>
-      <details id="searx-box" style="margin-top:6px"><summary class="small"><b>Add free web search (SearXNG)</b></summary>
-        <div class="small muted" style="margin:6px 0">SearXNG is a free, private search engine you run yourself: no API key, no limits. Open WebUI uses it to search the web.</div>
+    </section>
+    <section data-page="search">
+      <h2>Free web search (SearXNG)</h2>
+        <div class="small muted" style="margin:0 0 6px">SearXNG is a free, private search engine you run yourself: no API key, no limits. Open WebUI uses it to search the web.</div>
         <ol class="small steps">
           <li><b>Run SearXNG</b> somewhere always on. On Proxmox, a small LXC (Debian, 1 core, 1 GB RAM, 4 GB disk) is ideal:
             the <a href="https://community-scripts.org" target="_blank">community-scripts.org</a> <b>SearXNG</b> script sets one up with one command.
@@ -179,9 +352,22 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
             <b>Workspace</b> → <b>Models</b> → edit the model → tick <b>Web Search</b> under Capabilities, and set <b>Function Calling</b> to <b>Native</b> under Advanced Params.</li>
         </ol>
         <div class="small muted">Searching adds the results to the prompt, so messages that search take roughly 10–20 s longer on a split model. Keep the result count at 3.</div>
-      </details>
     </section>
-    <section class="chat">
+    <section data-page="tailscale">
+      <h2>Tailscale: reach it from anywhere</h2>
+      <div class="small muted" style="margin-bottom:10px">Put this coordinator on your <a href="https://tailscale.com" target="_blank">Tailscale</a> tailnet and
+        the dashboard and the OpenAI API work from any of your devices, at home or away: a laptop on the road, your phone, a cloud server running Open WebUI.
+        Only devices signed in to your tailnet can reach it, and the API key is still required.</div>
+      <div id="ts-status"></div>
+      <div class="row" style="margin-top:10px"><button class="primary" id="ts-connect">Connect to Tailscale</button><button id="ts-disconnect">Disconnect</button></div>
+      <div id="ts-job" style="margin-top:10px"></div>
+      <div class="small muted" style="margin-top:12px">Free for personal use. <b>Connect</b> installs Tailscale on this machine if it isn't there yet, then gives you a sign-in link.
+        Tailscale <b>Funnel</b> (public internet access) is never turned on. llama.cpp's own ports stay reachable only through the coordinator.</div>
+      <div class="small muted" style="margin-top:8px"><b>Other devices time out?</b> Your tailnet's access rules may not allow port 8700 to this machine.
+        In the <a href="https://login.tailscale.com/admin/acls" target="_blank">Tailscale admin console → Access controls</a>, allow your devices to reach it, for example
+        <code>{"action": "accept", "src": ["autogroup:member"], "dst": ["multillm:8700"]}</code> (plus a <code>"hosts": {"multillm": "&lt;its 100.x IP&gt;"}</code> entry).</div>
+    </section>
+    <section class="chat" data-page="chat">
       <h2>Chat</h2>
       <div class="row" style="margin-bottom:8px">
         <select id="chat-model" class="grow"></select>
@@ -193,8 +379,8 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
         <button class="primary" id="chat-send">Send</button>
       </form>
     </section>
-  </div>
 </main>
+</div>
 <div class="toast" id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -334,6 +520,14 @@ function dropInfo(n) {
   return `<div class="small ${cls}">${esc(when)} ${esc(last.reason)}</div>`;
 }
 
+// "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD" (Windows) → "AMD CPU"; "Intel(R) Core(TM) i5-8500 CPU @ 3.00GHz" → "Intel Core i5-8500"
+function cpuName(cpu) {
+  cpu = String(cpu || "");
+  if (/AuthenticAMD/.test(cpu) && /Family/.test(cpu)) return "AMD CPU";
+  if (/GenuineIntel/.test(cpu) && /Family/.test(cpu)) return "Intel CPU";
+  return cpu.replace(/\(R\)|\(TM\)|\bCPU\b|@.*$/g, "").replace(/\s+/g, " ").trim() || "CPU";
+}
+
 function nodeCard(n) {
   const s = n.system || {}, rpc = n.rpc || {}, serve = n.serve || {};
   const used = s.ram_total ? 1 - s.ram_free / s.ram_total : 0;
@@ -347,33 +541,46 @@ function nodeCard(n) {
   const dl = n.download && n.download.total ? ` ${Math.round(100 * n.download.done / n.download.total)}%` : "";
   const models = (state.models || []).map(m => `<option ${routeModel[n.id] === m.name ? "selected" : ""}>${esc(m.name)}</option>`).join("");
   const canSplit = n.online && n.reachable && !n.paused && (n.local ? true : rpc.available);
+  const plat = s.platform || "";
+  const OSI = plat === "darwin" ? '<path d="M5 5h14a1 1 0 0 1 1 1v9H4V6a1 1 0 0 1 1-1zM2 18h20"/>'
+    : plat === "win32" ? '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'
+    : plat === "android" ? '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>'
+    : '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>';
+  const pct = (used * 100).toFixed(0);
   return `<div class="node ${n.online ? "" : "off"}">
-    <div class="row">
-      ${n.local ? "" : `<label class="check" title="Use in split model"><input type="checkbox" data-pick="${esc(n.id)}" ${splitPick.has(n.id) ? "checked" : ""} ${canSplit ? "" : "disabled"}></label>`}
-      <span class="dot ${n.online ? "on" : ""}"></span>
-      <span class="name">${esc(n.name || n.id)}</span>
-      <button class="link-btn" data-rename="${esc(n.id)}" data-current="${esc(n.name || "")}" data-own="${esc(n.own_name || "")}" title="Rename this device${n.own_name && n.own_name !== n.name ? ` (its own name is ${esc(n.own_name)})` : ""}">✎</button>
-      <span class="muted small grow">${esc(s.os)} · ${esc(n.host)}${others ? ` <span title="other links">(also ${others})</span>` : ""}</span>
-      ${link}${via}
+    <div class="top">
+      ${n.local ? "" : `<input type="checkbox" class="pick" title="Use in a split model" data-pick="${esc(n.id)}" ${splitPick.has(n.id) ? "checked" : ""} ${canSplit ? "" : "disabled"}>`}
+      <div class="avatar"><svg viewBox="0 0 24 24">${OSI}</svg><span class="dot ${n.online ? "on" : ""}"></span></div>
+      <div class="title">
+        <div class="name">${esc(n.name || n.id)}<button class="link-btn" data-rename="${esc(n.id)}" data-current="${esc(n.name || "")}" data-own="${esc(n.own_name || "")}" title="Rename this device${n.own_name && n.own_name !== n.name ? ` (its own name is ${esc(n.own_name)})` : ""}">✎</button></div>
+        <div class="sub" title="${esc(s.os)} · ${esc(n.host)}${others ? " (also " + others + ")" : ""}">${esc(s.os)} · ${esc(n.host)}${others ? ` · also ${others}` : ""}</div>
+      </div>
+      <div class="chips">${n.local ? `<span class="chip good">this computer</span>` : link}</div>
     </div>
-    <div class="small muted">${esc(s.cpu)} · ${s.cores || "?"} cores${gpus.length ? " · " + gpus.map(g => esc(g.name) + " (" + Math.round(g.free_mib / 1024) + " GB free)").join(", ") : ""}</div>
-    <div class="row small"><span style="width:150px">RAM ${gb(s.ram_free)} free / ${gb(s.ram_total)}</span><div class="bar grow"><i style="width:${(used * 100).toFixed(0)}%"></i></div></div>
-    <div class="row small">
-      ${n.local ? `<span class="chip">devices used directly</span>` : `<span class="chip ${rpc.running ? "good" : ""}">rpc ${rpc.available ? (rpc.running ? "on :" + rpc.port : "idle") : "not built"}</span>`}
-      <span class="chip ${sChip}">serving ${serve.model && sState !== "stopped" ? esc(serve.model.replace(/\.gguf$/, "")) + " · " : ""}${sState}${dl}</span>
+    <div class="spec">
+      <span><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/></svg>${esc(cpuName(s.cpu))} · ${s.cores || "?"} cores</span>
+      ${gpus.map(g => `<span><svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg>${esc(g.name.replace(/NVIDIA GeForce |Laptop GPU/g, "").trim())} <b style="color:var(--ink);font-weight:600">${Math.round(g.free_mib / 1024)} GB</b> free</span>`).join("")}
+    </div>
+    <div class="meter">
+      <div class="lbl"><span>Memory</span><span><b>${gb(s.ram_free)}</b> free of ${gb(s.ram_total)}</span></div>
+      <div class="bar ${used > .85 ? "hot" : ""}"><i style="width:${pct}%"></i></div>
+    </div>
+    <div class="foot">
+      ${n.local ? "" : `<span class="chip ${rpc.running ? "good" : ""}">${rpc.available ? (rpc.running ? "in split" : "idle") : "rpc not built"}</span>`}
+      ${sState !== "stopped" ? `<span class="chip ${sChip}">serving ${serve.model ? esc(serve.model.replace(/\.gguf$/, "")) + " · " : ""}${sState}${dl}</span>` : ""}
       ${n.llama_version && state.llama_version && n.llama_version !== state.llama_version ? `<span class="chip bad" title="llama.cpp versions must match for split mode">llama.cpp ${esc(n.llama_version)} ≠ ${esc(state.llama_version)}</span>` : ""}
-      <span class="grow"></span>
-      ${n.paused ? `<span class="chip warn">paused: not doing any work</span>` : ""}
+      ${n.paused ? `<span class="chip warn">paused</span>` : ""}
       ${n.online && n.version !== state.version ? `<span class="chip bad">old version ${esc(n.version || "?")}</span>` : ""}
+      <span class="grow"></span>
       ${n.paused ? "" : serve.running || sState === "downloading"
         ? `<button data-route-stop="${esc(n.id)}">Stop serving</button>`
-        : `<select data-route-model="${esc(n.id)}" ${n.online && models ? "" : "disabled"} style="max-width:180px">${models || "<option>no models</option>"}</select>
+        : `<select data-route-model="${esc(n.id)}" ${n.online && models ? "" : "disabled"} style="max-width:140px">${models || "<option>no models</option>"}</select>
            <button data-route-start="${esc(n.id)}" ${n.online && models && serve.available ? "" : "disabled"} title="${serve.available ? "Run this model on this device alone" : "llama-server not built on this device"}">Serve</button>`}
       ${n.online && n.version !== state.version && canSelfUpdate(n.version) ? `<button class="primary" data-update="${esc(n.id)}" title="This device runs Multi-Compute LLM ${esc(n.version || "?")}; the coordinator runs ${esc(state.version)}.">Update</button>` : ""}
       ${!n.online ? "" : n.paused
         ? `<button class="primary" data-resume="${esc(n.id)}" title="Let this device take work again">Resume</button>`
         : `<button data-pause="${esc(n.id)}" title="Stop all work on this device and free its memory. It stays listed so you can resume it.">Pause</button>`}
-      ${n.local ? "" : `<button data-forget="${esc(n.id)}" title="Remove from list">✕</button>`}
+      ${n.local ? "" : `<button class="icon" data-forget="${esc(n.id)}" title="Remove from list">✕</button>`}
     </div>
     ${n.gpu_warning ? `<div class="small err"><b>GPU not used:</b> ${esc(n.gpu_warning)}</div>` : ""}
     ${n.online && !n.reachable ? `<div class="small err">Checks in, but this computer can't connect back to it, so it can't take work. Its firewall is blocking Multi-Compute LLM. Fix it once on that device:</div><pre>${esc(firewallFix(s.platform))}</pre><button data-copy-text="${esc(firewallFix(s.platform).split("\n").filter(l => l && !/:$/.test(l)).join("\n"))}">Copy firewall command</button>` : ""}
@@ -387,12 +594,23 @@ function render() {
   if (!state) return;
   const online = state.nodes.filter(n => n.online);
   if (!splitPickInit) { online.filter(n => !n.local).forEach(n => splitPick.add(n.id)); splitPickInit = online.length > 0; }
-  $("hdr-nodes").innerHTML = `<b>${online.length}</b> device${online.length === 1 ? "" : "s"} online`;
-  $("hdr-mem").innerHTML = `<b>${gb(online.reduce((a, n) => a + (n.system?.ram_free || 0), 0))}</b> free memory`;
-  $("hdr-model").innerHTML = state.backends.length ? `serving <b>${state.backends.map(b => esc(b.model) + (b.kind === "split" ? " (split)" : " on " + esc(b.name))).join(", ")}</b>` : "no model running";
   const wired = online.filter(n => n.link === "ethernet").length, wifi = online.filter(n => n.link === "wifi").length;
-  $("hdr-nodes").innerHTML += ` <span class="small">(${wired} wired, ${wifi} Wi-Fi)</span>`;
-  $("hdr-ver").textContent = `multillm ${state.version} · llama.cpp ${state.llama_version || "?"}`;
+  const freeMem = online.reduce((a, n) => a + (n.system?.ram_free || 0), 0), totalMem = online.reduce((a, n) => a + (n.system?.ram_total || 0), 0);
+  const serving = state.backends.map(b => b.model.replace(/\.gguf$/, "") + (b.kind === "split" ? " · split" : " · " + b.name));
+  setHTML("hdr-nodes", `<span class="${online.length ? "live" : "idle"}" style="animation:none"></span><b>${online.length}</b> online`);
+  setHTML("hdr-mem", `<b>${gb(freeMem)}</b> free`);
+  setHTML("hdr-model", serving.length ? `<span class="live"></span><b>${esc(serving.join(", "))}</b>` : `<span class="idle"></span>No model running`);
+  $("hdr-model").title = serving.join(", ");
+  const gpuCount = online.reduce((a, n) => a + (n.devices || []).filter(d => !/^CPU/.test(d.id)).length, 0);
+  const vram = online.reduce((a, n) => a + (n.devices || []).filter(d => !/^CPU/.test(d.id)).reduce((x, d) => x + (d.free_mib || 0), 0), 0);
+  setHTML("tiles", [
+    ["Devices online", `${online.length}<small> / ${state.nodes.length}</small>`, `${wired} wired · ${wifi} Wi-Fi`],
+    ["Free memory", `${(freeMem / 2**30).toFixed(0)}<small> GB</small>`, `of ${(totalMem / 2**30).toFixed(0)} GB across the cluster`],
+    ["GPUs", `${gpuCount}`, `${(vram / 1024).toFixed(0)} GB video memory free`],
+    ["Serving", serving.length ? esc(serving[0].split(" · ")[0]) : "—", serving.length ? `${state.requests_served || 0} requests served` : "Start one in Run a model"],
+  ].map(([k, v, sub]) => `<div class="tile"><div class="k">${k}</div><div class="v" title="${esc(String(v).replace(/<[^>]+>/g, ""))}">${v}</div><div class="s">${sub}</div></div>`).join(""));
+  $("hdr-ver").textContent = "";
+  $("side-foot").textContent = `multillm ${state.version} · llama.cpp ${state.llama_version || "?"}`;
 
   const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest("#nodes select");
   setHTML("nodes", state.nodes.map(nodeCard).join("") || `<div class="muted">No devices yet.</div>`, focused);
@@ -401,7 +619,16 @@ function render() {
   const base = `http://${addr}:${state.port}`, tok = state.token || "<token>";
   const owui = { url: `${base}/v1`, key: tok,
     curl: `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \\\n  -d '{"model": "${state.backends[0] ? state.backends[0].model : "MODEL-NAME"}", "messages": [{"role": "user", "content": "Hello!"}]}'` };
+  const ts = state.tailscale;
+  owui.ts = ts ? `http://${ts.ip}:${state.port}/v1` : "";
+  $("owui-ts-row").style.display = ts ? "" : "none";
+  if (ts && $("owui-ts").textContent !== owui.ts && !selectionIn($("owui-ts"))) $("owui-ts").textContent = owui.ts;
+  const tsNote = !ts ? `<b>Away from home?</b> <a href="#tailscale">Connect Tailscale</a> and a URL that works from anywhere on your tailnet appears here.`
+    : `Use the <b>Tailscale</b> URL from any device on your tailnet (laptop away from home, phone, a cloud server). Same API key.`
+      + (ts.tun ? "" : ` <span class="err">Tailscale runs in userspace mode here, so every request needs the API key, even from this machine.</span>`);
+  setHTML("owui-ts-note", tsNote);
   window.OWUI = owui;
+  renderSide(); renderTailscale();
   // The key stays hidden on screen until "Reveal" (Copy always copies the real one).
   const shown = (text) => owuiReveal ? text : text.split(tok).join("•".repeat(16));
   $("owui-reveal").textContent = owuiReveal ? "Hide" : "Reveal";
@@ -505,6 +732,9 @@ document.addEventListener("click", (e) => {
   if (t.dataset.copyText) copyText(t.dataset.copyText, "Copied");
   if (t.id === "owui-reveal") { owuiReveal = !owuiReveal; render(); }
   if (t.id === "join-reveal") { joinReveal = !joinReveal; render(); }
+  if (t.id === "ts-copy-lines") copyText((state.tailscale_job || {}).lines || "", "Copied. Add them to the container's .conf on the Proxmox host");
+  if (t.id === "ts-connect") act("/api/tailscale/connect", {}, "Setting up Tailscale…");
+  if (t.id === "ts-disconnect" && confirm("Take the coordinator off your tailnet? Apps using the Tailscale URL lose access (including this page, if you opened it through Tailscale).")) act("/api/tailscale/disconnect", {}, "Disconnected from Tailscale");
   if (t.id === "searx-copy") copyText($("searx-query").textContent, "Copied. Paste it into Open WebUI's Searxng Query URL");
   if (t.dataset.copyOwui && window.OWUI) copyText(window.OWUI[t.dataset.copyOwui], "Copied. Paste it into Open WebUI");
   if (t.dataset.copyUpdate) copyText(joinCommand(t.dataset.copyUpdate), "Copied. Paste it into a terminal on that device");
@@ -559,6 +789,59 @@ $("chat-form").onsubmit = async (e) => {
   } catch (err) { reply.content = "⚠ " + err.message; }
   busy = false; drawChat(); render();
 };
+
+const PAGES = [...document.querySelectorAll("main > section")].map(x => x.dataset.page);
+function showPage() {
+  const page = PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : "devices";
+  document.querySelectorAll("main > section").forEach(x => x.classList.toggle("on", x.dataset.page === page));
+  document.querySelectorAll("#side a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === "#" + page));
+}
+window.addEventListener("hashchange", () => { showPage(); window.scrollTo(0, 0); document.body.classList.remove("side-open"); });
+// Hamburger: on wide screens it pins/unpins the sidebar (remembered); on narrow ones it slides it over the page.
+const narrow = () => matchMedia("(max-width: 900px)").matches;
+try { if (localStorage.getItem("multillm-side") === "closed") document.body.classList.add("side-closed"); } catch {}
+$("burger").onclick = () => {
+  if (narrow()) return document.body.classList.toggle("side-open");
+  const closed = document.body.classList.toggle("side-closed");
+  try { localStorage.setItem("multillm-side", closed ? "closed" : "open"); } catch {}
+};
+$("scrim").onclick = () => document.body.classList.remove("side-open");
+showPage();
+
+function badge(id, text, cls = "") { const el = $(id); if (el && (el.textContent !== text || el.className !== "badge " + cls)) { el.textContent = text; el.className = "badge " + cls; } }
+function renderSide() {
+  const online = state.nodes.filter(n => n.online).length;
+  badge("nb-devices", `${online}/${state.nodes.length}`);
+  const sp = state.split || {}, serving = state.backends.length;
+  badge("nb-run", serving ? "running" : sp.state === "loading" ? "loading" : sp.state === "error" ? "error" : "",
+        serving ? "good" : sp.state === "error" ? "bad" : "warn");
+  badge("nb-models", String(state.models.length));
+  const job = state.tailscale_job || {};
+  badge("nb-tailscale", state.tailscale ? "on" : job.state === "login" ? "sign in" : job.state === "error" ? "!" : ["installing", "starting"].includes(job.state) ? "…" : "off",
+        state.tailscale ? "good" : job.state === "error" ? "bad" : job.state ? "warn" : "");
+}
+
+function renderTailscale() {
+  const ts = state.tailscale, job = state.tailscale_job || {};
+  const host = ts ? ts.ip : "";
+  setHTML("ts-status", ts
+    ? `<div class="row"><span class="dot on"></span><span>On your tailnet at <b>${esc(ts.ip)}</b>${ts.name ? ` <span class="muted small">(${esc(ts.name)})</span>` : ""}</span></div>
+       <div class="kv" style="margin-top:8px"><span class="small muted">Dashboard</span><code>http://${esc(host)}:${state.port}</code></div>
+       <div class="kv"><span class="small muted">API</span><code>http://${esc(host)}:${state.port}/v1</code><button data-copy-owui="ts">Copy</button></div>
+       ${ts.tun ? "" : `<div class="small err" style="margin-top:6px">Tailscale runs in userspace mode here, so every request needs the API key, even from this machine.</div>`}`
+    : `<div class="row"><span class="dot"></span><span>Not on a tailnet.</span></div>`);
+  $("ts-connect").style.display = ts ? "none" : "";
+  $("ts-disconnect").style.display = ts ? "" : "none";
+  $("ts-connect").disabled = ["installing", "starting", "login"].includes(job.state);
+  let html = "";
+  if (!ts && job.state === "installing") html = `<div class="small">Installing Tailscale on this machine… (about a minute)</div>`;
+  else if (!ts && job.state === "starting") html = `<div class="small">Starting Tailscale…</div>`;
+  else if (!ts && job.state === "login") html = `<div class="row"><a href="${esc(job.url)}" target="_blank" rel="noopener"><button class="primary">Sign in to Tailscale ↗</button></a>
+      <span class="small muted">Opens Tailscale's sign-in page in a new tab. Approve this machine there, and this page updates by itself.</span></div>`;
+  else if (job.state === "error") html = `<div class="small err" style="white-space:pre-wrap">${esc(job.error)}</div>`
+      + (job.lines ? `<pre>${esc(job.lines)}</pre><button id="ts-copy-lines">Copy these lines</button>` : "");
+  setHTML("ts-job", html);
+}
 
 async function refresh() { try { state = await api("/api/state"); render(); } catch (e) { $("hdr-nodes").textContent = "coordinator unreachable"; } }
 refresh(); setInterval(refresh, 2000);

@@ -42,7 +42,7 @@ def _hide_helper_windows() -> None:
 
 _hide_helper_windows()
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 PROTO = "multillm/1"
 
 HOME = Path(os.environ.get("MULTILLM_HOME", Path.home() / ".multillm")).expanduser()
@@ -226,6 +226,42 @@ def interface_details() -> list[dict]:
     return result
 
 
+_ts_cache: tuple[float, dict | None] = (0.0, None)
+
+
+def tailscale_info() -> dict | None:
+    """This machine's Tailscale address and MagicDNS name, or None if Tailscale isn't up (cached 30 s).
+
+    {"ip", "name", "tun"}: "tun" is False when tailscaled runs in userspace-networking mode, where
+    incoming tailnet connections reach local services from 127.0.0.1 and look like localhost."""
+    global _ts_cache
+    if time.time() - _ts_cache[0] < 30:
+        return _ts_cache[1]
+    info = None
+    import shutil
+    app = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"  # the Mac app's binary doubles as the CLI
+    binary = shutil.which("tailscale") or (app if os.path.exists(app) else None)
+    if not binary:
+        _ts_cache = (time.time(), None)
+        return None
+    try:
+        status = json.loads(_run([binary, "status", "--json"]) or "{}")
+    except ValueError:
+        status = {}
+    me = status.get("Self") or {}
+    ips = [a for a in me.get("TailscaleIPs") or [] if "." in a]
+    if status.get("BackendState") == "Running" and ips:
+        info = {"ip": ips[0], "name": str(me.get("DNSName") or "").rstrip(".") or None,
+                "tun": bool(status.get("TUN", True))}
+    _ts_cache = (time.time(), info)
+    return info
+
+
+def reset_tailscale_cache() -> None:
+    global _ts_cache
+    _ts_cache = (0.0, None)
+
+
 def interfaces() -> list[tuple[str, str]]:
     """(address, broadcast) pairs, wired first."""
     return [(i["address"], i["broadcast"]) for i in interface_details()]
@@ -319,7 +355,13 @@ class JSONHandler(BaseHTTPRequestHandler):
         if os.environ.get("MULTILLM_DEBUG"):
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
+    # Headers a reverse proxy (tailscale serve, nginx, Caddy, ...) adds. A proxied request comes from
+    # 127.0.0.1 but started somewhere else, so it never counts as localhost.
+    PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP", "Tailscale-User-Login")
+
     def from_localhost(self) -> bool:
+        if any(self.headers.get(h) for h in self.PROXY_HEADERS):
+            return False
         return self.client_address[0].startswith("127.") or self.client_address[0] == "::1"
 
     def authorized(self) -> bool:

@@ -16,11 +16,11 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
-from . import gguf, hw, runtime
+from . import common, gguf, hw, runtime
 from .agent import Agent, Proc
 from .common import (LOGS, AGENT_PORT, COORD_PORT, DISCOVERY_PORT, HOME, MODELS, PROTO, SPLIT_PORT,
                      VERSION, JSONHandler, cluster_id, download, ensure_dirs, every, http_json,
-                     config, interfaces, lan_ip, link_rank, now, save_config, tcp_open)
+                     config, interfaces, lan_ip, link_rank, now, save_config, tailscale_info, tcp_open)
 
 WEB = Path(__file__).resolve().parent / "web"
 OFFLINE_AFTER = 15  # seconds without contact
@@ -85,6 +85,7 @@ class Coordinator:
     def __init__(self, token: str, port: int = COORD_PORT, models_dirs: list[str] | None = None,
                  with_agent: bool = True, bind: str = "0.0.0.0"):
         self.token, self.port, self.bind = token, port, bind
+        self.ts_job: dict = {}
         self.cluster = cluster_id(token)
         self.models_dirs = [MODELS] + [Path(d).expanduser() for d in (models_dirs or [])]
         self.nodes: dict[str, Node] = {}
@@ -867,6 +868,7 @@ class Coordinator:
                            "--parallel", str(self.SLOTS), "--kv-unified", "--alias", path.stem,
                            # Read prompts in bigger chunks: each chunk is a full trip through every machine.
                            "--batch-size", "2048", "--ubatch-size", str(self.UBATCH)]
+                command += gguf.chat_template_args(path)  # a stripped template shows <think> as text
                 if endpoints:
                     command += ["--rpc", ",".join(endpoints)]
                     # By default llama.cpp ships host-resident weights (e.g. the token embeddings) to a
@@ -1118,6 +1120,75 @@ class Coordinator:
             result.update(ok=False, error=f"Can't reach SearXNG at {url}: {error}")
         self.searxng = result
         save_config(searxng_url=url)
+
+    # ------------------------------------------------------------ tailscale
+
+    LXC_TUN_LINES = "lxc.cgroup2.devices.allow: c 10:200 rwm\nlxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"
+
+    def tailscale_connect(self) -> None:
+        """Dashboard's "Connect to Tailscale": install it if needed, start it, and surface the sign-in link.
+        Progress goes to self.ts_job, which the dashboard shows."""
+        if self.ts_job.get("state") in ("installing", "starting", "login"):
+            return
+        self.ts_job = {"state": "starting"}
+
+        def fail(text: str, **extra) -> None:
+            self.ts_job = {"state": "error", "error": text, **extra}
+
+        def run():
+            import shutil
+            try:
+                if not sys.platform.startswith("linux"):
+                    return fail("Install the Tailscale app on this computer (tailscale.com/download) and sign in "
+                                "there. This page picks it up within 30 seconds.")
+                if os.geteuid() != 0:
+                    return fail("The coordinator isn't running as root, so it can't set up Tailscale. Run "
+                                "\"curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up\" on it.")
+                if not os.path.exists("/dev/net/tun"):
+                    # Without it tailscaled can only run in userspace mode, which would make this machine's
+                    # localhost-only ports (llama.cpp's, no password) reachable from the whole tailnet.
+                    return fail("This machine has no /dev/net/tun (usual in a Proxmox LXC container). On the "
+                                "Proxmox host, add these two lines to /etc/pve/lxc/<container-id>.conf, restart "
+                                "the container, then click Connect again:", need_tun=True, lines=self.LXC_TUN_LINES)
+                if not shutil.which("tailscale"):
+                    self.ts_job = {"state": "installing"}
+                    self.event("Installing Tailscale")
+                    done = subprocess.run(["sh", "-c", "curl -fsSL https://tailscale.com/install.sh | sh"],
+                                          capture_output=True, text=True, timeout=900)
+                    if done.returncode or not shutil.which("tailscale"):
+                        return fail("Installing Tailscale failed:\n" + (done.stdout + done.stderr)[-600:])
+                subprocess.run(["systemctl", "enable", "--now", "tailscaled"], capture_output=True, timeout=60)
+                self.ts_job = {"state": "starting"}
+                # Waits until someone signs in through the printed link (or returns at once if already signed in).
+                proc = subprocess.Popen(["tailscale", "up"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True)
+                self.ts_proc = proc
+                output = []
+                for line in proc.stdout:
+                    output.append(line)
+                    if m := re.search(r"https://login\.tailscale\.com/\S+", line):
+                        self.ts_job = {"state": "login", "url": m.group(0)}
+                proc.wait()
+                if proc.returncode:
+                    return fail("tailscale up failed:\n" + "".join(output)[-600:])
+                common.reset_tailscale_cache()
+                info = tailscale_info()
+                self.ts_job = {"state": "connected"}
+                self.event(f"On the tailnet as {info['name'] if info else 'this machine'}")
+            except Exception as error:
+                fail(f"Couldn't set up Tailscale: {error}")
+            finally:
+                self.ts_proc = None
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def tailscale_disconnect(self) -> None:
+        if getattr(self, "ts_proc", None):
+            self.ts_proc.kill()
+        subprocess.run(["tailscale", "down"], capture_output=True, timeout=30)
+        common.reset_tailscale_cache()
+        self.ts_job = {}
+        self.event("Left the tailnet (tailscale down)")
 
     def log_request(self, path: str, raw: bytes, agent: str) -> None:
         """What each API request contained (sizes and shape, not the full text): logs/requests.jsonl,
@@ -1436,7 +1507,7 @@ class Coordinator:
         addresses = [a for a, _ in interfaces()] or [lan_ip()]
         data = {
             "version": VERSION, "cluster": self.cluster, "llama_version": runtime.version_cached,
-            "port": self.port, "addresses": addresses,
+            "port": self.port, "addresses": addresses, "tailscale": tailscale_info(), "tailscale_job": self.ts_job,
             "nodes": sorted(nodes, key=lambda n: (not n.get("local"), not n["online"], n["rank"], n.get("name", ""))),
             "manual": self.manual(), "models": self.models(), "pulls": self.pulls,
             "split": {**self.split_info, "log": self.split.tail(6) if self.split_info.get("state") in
@@ -1460,7 +1531,7 @@ class Coordinator:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
             for file in sorted(package.rglob("*")):
-                if file.is_file() and "__pycache__" not in file.parts and file.suffix in (".py", ".html", ".sh", ".ps1"):
+                if file.is_file() and "__pycache__" not in file.parts and file.suffix in (".py", ".html", ".sh", ".ps1", ".jinja"):
                     z.write(file, f"MultiLLM/multillm/{file.relative_to(package).as_posix()}")
             readme = package.parent / "README.md"
             if readme.exists():
@@ -1478,6 +1549,12 @@ class Coordinator:
 
             def allowed(self) -> bool:
                 return self.from_localhost() or self.authorized()
+
+            def from_localhost(self) -> bool:
+                # Tailscale in userspace mode hands tailnet connections to us from 127.0.0.1, so
+                # "localhost" can't be trusted there: everyone needs the token.
+                ts = tailscale_info()
+                return super().from_localhost() and not (ts and not ts["tun"])
 
             def do_OPTIONS(self):
                 self.send_response(204)
@@ -1624,6 +1701,10 @@ class Coordinator:
                                 raise RuntimeError("This device's Multi-Compute LLM is too old to update itself. Run the "
                                                    "join command from 'Add a device' on it once.") from None
                             raise
+                    elif path == "/api/tailscale/connect":
+                        coord.tailscale_connect()
+                    elif path == "/api/tailscale/disconnect":
+                        coord.tailscale_disconnect()
                     elif path == "/api/searxng":
                         coord.test_searxng(str(body.get("url") or ""))
                     elif path == "/api/node/rename":

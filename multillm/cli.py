@@ -8,7 +8,7 @@ import sys
 import threading
 
 from . import runtime
-from .common import AGENT_PORT, COORD_PORT, RPC_PORT, SERVE_PORT, VERSION, interfaces, lan_ip, load_token
+from .common import AGENT_PORT, COORD_PORT, RPC_PORT, SERVE_PORT, VERSION, interfaces, lan_ip, load_token, tailscale_info
 
 
 def wait_forever(stop) -> int:
@@ -43,6 +43,8 @@ def cmd_up(args) -> int:
     print(f"Multi-Compute LLM {VERSION} coordinator running.\n")
     print(f"  Dashboard : http://{addresses[0]}:{args.port}   (cluster token: {token})")
     print(f"  OpenAI API: http://{addresses[0]}:{args.port}/v1  (for Open WebUI etc.; API key = the token)")
+    if ts := tailscale_info():
+        print(f"  Tailscale : http://{ts['ip']}:{args.port}/v1  (from any device on your tailnet)")
     print(f"  Models    : {coord.models_dirs[0]}\n")
     print("To add a device, open the dashboard and use the command in 'Add a device'.\n")
     return wait_forever(coord.shutdown)

@@ -36,7 +36,8 @@ def _value(f, vtype, keep: bool):
 @lru_cache(maxsize=32)
 def _metadata(path: str, mtime: float) -> dict:
     wanted = (".block_count", ".attention.head_count_kv", ".attention.key_length", ".attention.value_length",
-              ".attention.head_count", ".embedding_length", ".full_attention_interval", "general.architecture")
+              ".attention.head_count", ".embedding_length", ".full_attention_interval", "general.architecture",
+              "tokenizer.chat_template")
     meta = {}
     with open(path, "rb") as f:
         if f.read(4) != b"GGUF":
@@ -86,3 +87,23 @@ def block_count(path: Path) -> int:
         return int(meta.get(f"{meta.get('general.architecture', '')}.block_count") or 0)
     except Exception:
         return 0
+
+
+TEMPLATES = Path(__file__).resolve().parent / "templates"
+
+
+def chat_template_args(path: Path) -> list[str]:
+    """llama-server flags that give a model a proper chat template when its file carries a stripped one.
+
+    Some community GGUFs (fine-tunes, abliterated models) ship a bare ChatML template. llama.cpp then can't
+    tell a Qwen3 model's <think> reasoning from its answer (chat apps show it as text) or parse its tool
+    calls. For those, use Qwen's own template, bundled in multillm/templates."""
+    try:
+        meta = _metadata(str(path), path.stat().st_mtime)
+    except Exception:
+        return []
+    arch = meta.get("general.architecture", "")
+    template = meta.get("tokenizer.chat_template") or ""
+    if arch in ("qwen3", "qwen3moe") and not ("<think>" in template and "tool_call" in template):
+        return ["--jinja", "--chat-template-file", str(TEMPLATES / "qwen3.jinja")]
+    return []

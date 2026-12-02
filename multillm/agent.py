@@ -19,7 +19,7 @@ import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from . import hw, runtime
+from . import gguf, hw, runtime
 from .common import (config, save_config, AGENT_PORT, DISCOVERY_PORT, LOGS, MODELS, PROTO, RPC_PORT, SERVE_PORT,
                      VERSION, JSONHandler, broadcast_targets, cluster_id, download, ensure_dirs,
                      every, http_json, interface_details, interfaces, lan_ip, node_id, tcp_open)
@@ -325,6 +325,7 @@ class Agent:
                            "--port", str(self.serve_port), "--ctx-size", str(ctx),
                            "--gpu-layers", gpu_layers, "--api-key", self.token,
                            "--alias", model.removesuffix(".gguf")]
+                command += gguf.chat_template_args(path)  # a stripped template shows <think> as text
                 if self.threads:
                     command += ["--threads", str(self.threads)]
                 self.serve.start(command)
