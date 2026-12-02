@@ -620,6 +620,19 @@ class Coordinator:
         token = re.compile(r"(?<![A-Za-z0-9])" + re.escape(quant) + r"(?![A-Za-z0-9_])", re.I)
         ggufs = sorted(f["path"] for f in files if f.get("type") == "file" and ".gguf" in f["path"]
                        and token.search(f["path"].rsplit("/", 1)[-1]) and "mmproj" not in f["path"].lower())
+        if not any(".gguf" in f.get("path", "") for f in files):
+            # An MLX / safetensors repo (e.g. mlx-community/…): llama.cpp can't load it. Point at a GGUF build.
+            base = re.sub(r"(?i)[-_](mlx|\d+bit|4bit|8bit|gguf)$", "", re.sub(r"(?i)[-_](mlx|\d+bit)", "", repo))
+            try:
+                found = http_json("GET", f"https://huggingface.co/api/models?search={base}&limit=30", timeout=20)
+                found = sorted((m for m in found if "gguf" in m.get("id", "").lower()),
+                               key=lambda m: -(m.get("downloads") or 0))
+            except Exception:
+                found = []
+            hint = (f" Try the GGUF version: hf.co/{found[0]['id']}:{quant}" if found
+                    else " Search Hugging Face for a -GGUF version of it.")
+            raise RuntimeError(f"{owner}/{repo} has no GGUF files (it's MLX or safetensors, which llama.cpp can't "
+                               f"load).{hint}")
         if not ggufs:
             options = sorted({q.upper() for f in files for q in re.findall(r"(I?Q\d_[A-Z0-9_]+|Q\d_\d|F16|BF16)",
                                                                              f.get("path", ""), re.I)})
