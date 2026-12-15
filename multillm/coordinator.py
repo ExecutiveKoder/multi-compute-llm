@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import socket
 import threading
 import time
@@ -595,6 +596,57 @@ class Coordinator:
         raise RuntimeError(f"model {name} not found in {', '.join(map(str, self.models_dirs))}")
 
     @staticmethod
+    def model_set(name: str) -> re.Pattern:
+        """Matches `name` and, for a model split into parts (-00001-of-00002), all of its parts."""
+        m = re.fullmatch(r"(.+)-\d{5}-of-(\d{5})\.gguf", name)
+        return re.compile(re.escape(m[1]) + r"-\d{5}-of-" + m[2] + r"\.gguf" if m else re.escape(name))
+
+    def model_in_use(self, name: str) -> str:
+        """Why `name` can't be deleted right now, or "" if nothing needs the file."""
+        running = self.running_request() or {}
+        split = self.split_info
+        if running.get("model") == name or (split.get("model") == name
+                                            and split.get("state") in ("preparing", "loading", "ready")):
+            return "it's running. Stop it on the Run a model page first."
+        with self.lock:
+            nodes = list(self.nodes.values())
+        for node in nodes:
+            serve = node.status.get("serve", {})
+            busy = ("downloading", "loading", "ready") if node.local else ("downloading",)
+            if node.online and serve.get("model") == name and serve.get("state") in busy:
+                doing = "copying" if serve["state"] == "downloading" else "running"
+                return f"{node.status.get('name', node.id)} is {doing} it. Stop it there first."
+        return ""
+
+    def delete_model(self, name: str) -> None:
+        """Delete a model from this computer (every part of a split one), or cancel its download and
+        delete what arrived so far. Copies that devices keep for running it alone are left there."""
+        parts = self.model_set(name)
+        with self.lock:
+            pulls = [n for n in self.pulls if parts.fullmatch(n) and self.pulls[n].get("state") != "done"]
+            files = [f for folder in self.models_dirs if folder.is_dir() for f in folder.iterdir()
+                     if parts.fullmatch(f.name.removesuffix(".part"))]
+            if not pulls and not files:
+                raise RuntimeError(f"{name} isn't on this computer")
+            why = self.model_in_use(name)
+            if why:
+                raise RuntimeError(f"Can't delete {name}: {why}")
+            if (config().get("last_run") or {}).get("model") == name:
+                save_config(last_run=None)  # nothing left to bring back after a restart
+            for n in pulls:
+                self.pulls[n]["cancelled"] = True  # its download thread stops at the next chunk
+                self.remember_pull(n, None)
+            try:
+                for f in files:
+                    f.unlink(missing_ok=True)
+            except OSError as error:
+                raise RuntimeError(f"Couldn't delete {f.name}: {error}") from None
+            for n in [n for n in self.pulls if parts.fullmatch(n)]:
+                if self.pulls[n].get("state") != "downloading":
+                    self.pulls.pop(n)
+        self.event(f"Cancelled the download of {name}" if pulls else f"Deleted {name}")
+
+    @staticmethod
     def resolve_model_url(text: str) -> list[str]:
         """Turn what people paste into direct .gguf download links. Accepts a direct link, a Hugging Face
         file page (/blob/), or a repository with a quantization the way Ollama names them:
@@ -634,6 +686,13 @@ class Coordinator:
                     else " Search Hugging Face for a -GGUF version of it.")
             raise RuntimeError(f"{owner}/{repo} has no GGUF files (it's MLX or safetensors, which llama.cpp can't "
                                f"load).{hint}")
+        # Some repos also keep the same quantization in a subfolder (as one file, or an older build).
+        # Download one complete copy: the folder nearest the top, and there only the first model.
+        if ggufs:
+            first = min(ggufs, key=lambda g: (g.count("/"), g))
+            folder, _, name = first.rpartition("/")
+            same = Coordinator.model_set(name)
+            ggufs = [g for g in ggufs if g.rpartition("/")[0] == folder and same.fullmatch(g.rpartition("/")[2])]
         if not ggufs:
             options = sorted({q.upper() for f in files for q in re.findall(r"(I?Q\d_[A-Z0-9_]+|Q\d_\d|F16|BF16)",
                                                                              f.get("path", ""), re.I)})
@@ -663,15 +722,26 @@ class Coordinator:
             ensure_dirs()
             for attempt in range(1, 31):
                 try:
-                    download(url, MODELS / name, progress)
-                    progress.update(state="done", error="")
-                    self.remember_pull(name, None)
+                    if not progress.get("cancelled"):
+                        download(url, MODELS / name, progress)
+                        progress.update(state="done", error="")
+                        self.remember_pull(name, None)
+                        return
+                except Exception as err:
+                    error = err
+                if progress.get("cancelled"):
+                    (MODELS / f"{name}.part").unlink(missing_ok=True)
+                    with self.lock:
+                        if self.pulls.get(name) is progress:
+                            self.pulls.pop(name)
                     return
-                except Exception as error:
+                else:
                     if "404" in str(error) or "401" in str(error):
                         break  # wrong link: retrying won't help
                     progress["error"] = f"connection dropped, resuming (attempt {attempt + 1})"
-                    time.sleep(min(60, 5 * attempt))
+                    for _ in range(min(60, 5 * attempt)):
+                        if not progress.get("cancelled"):
+                            time.sleep(1)
             progress.update(state="error", error=f"download failed: {error}")
         threading.Thread(target=run, daemon=True).start()
         return name
@@ -1509,7 +1579,9 @@ class Coordinator:
             "version": VERSION, "cluster": self.cluster, "llama_version": runtime.version_cached,
             "port": self.port, "addresses": addresses, "tailscale": tailscale_info(), "tailscale_job": self.ts_job,
             "nodes": sorted(nodes, key=lambda n: (not n.get("local"), not n["online"], n["rank"], n.get("name", ""))),
-            "manual": self.manual(), "models": self.models(), "pulls": self.pulls,
+            "manual": self.manual(), "models": self.models(),
+            "pulls": {n: p for n, p in list(self.pulls.items()) if not p.get("cancelled")},
+            "models_free": shutil.disk_usage(MODELS).free if MODELS.is_dir() else None,
             "split": {**self.split_info, "log": self.split.tail(6) if self.split_info.get("state") in
                       ("loading", "error") else ""},
             "run": self.run_view(),
@@ -1715,6 +1787,8 @@ class Coordinator:
                         coord.call(coord.node(str(body.get("node"))), "/rpc/stop")
                     elif path == "/api/models/pull":
                         coord.pull_any(str(body.get("url", "")), body.get("name"))
+                    elif path == "/api/models/delete":
+                        coord.delete_model(str(body.get("name") or ""))
                     else:
                         return self.error("not found", 404)
                 except Exception as error:

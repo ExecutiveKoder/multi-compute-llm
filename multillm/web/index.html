@@ -286,6 +286,7 @@ details summary:hover { color: var(--ink); }
         <button>Download</button>
       </form>
       <div id="pulls" class="small"></div>
+      <div id="models-free" class="small muted" style="margin-top:10px"></div>
     </section>
     <section data-page="run">
       <h2>Run a model</h2>
@@ -530,6 +531,7 @@ function cpuName(cpu) {
 
 function nodeCard(n) {
   const s = n.system || {}, rpc = n.rpc || {}, serve = n.serve || {};
+  const inSplit = ["preparing", "loading", "ready"].includes(state.split.state) && (state.split.devices || []).some(d => d.node === n.id && (d.share_mib || 0) > 0);
   const used = s.ram_total ? 1 - s.ram_free / s.ram_total : 0;
   const gpus = (n.devices || []).filter(d => !/^CPU/.test(d.id));
   const via = (n.via || []).filter(v => v !== "local").map(v => `<span class="chip">${v === "broadcast" ? "found on network" : v === "join" ? "checked in" : "added by address"}</span>`).join("");
@@ -566,9 +568,10 @@ function nodeCard(n) {
       <div class="bar ${used > .85 ? "hot" : ""}"><i style="width:${pct}%"></i></div>
     </div>
     <div class="foot">
-      ${n.local ? "" : `<span class="chip ${rpc.running ? "good" : ""}">${rpc.available ? (rpc.running ? "in split" : "idle") : "rpc not built"}</span>`}
+      ${n.local ? "" : `<span class="chip ${inSplit ? "good" : ""}">${rpc.available ? (inSplit ? "in split" : rpc.running ? "worker ready" : "idle") : "rpc not built"}</span>`}
       ${sState !== "stopped" ? `<span class="chip ${sChip}">serving ${serve.model ? esc(serve.model.replace(/\.gguf$/, "")) + " · " : ""}${sState}${dl}</span>` : ""}
       ${n.llama_version && state.llama_version && n.llama_version !== state.llama_version ? `<span class="chip bad" title="llama.cpp versions must match for split mode">llama.cpp ${esc(n.llama_version)} ≠ ${esc(state.llama_version)}</span>` : ""}
+      ${n.llama_upgrade ? `<span class="chip warn" title="${esc(n.llama_upgrade)}">updating llama.cpp</span>` : ""}
       ${n.paused ? `<span class="chip warn">paused</span>` : ""}
       ${n.online && n.version !== state.version ? `<span class="chip bad">old version ${esc(n.version || "?")}</span>` : ""}
       <span class="grow"></span>
@@ -655,10 +658,11 @@ function render() {
   document.querySelectorAll(".os-btn").forEach(b => b.classList.toggle("primary", b.dataset.os === joinOS));
 
   $("models").innerHTML = state.models.length
-    ? state.models.map(m => `<tr><td>${esc(m.name)}</td><td class="muted" style="text-align:right">${gb(m.size)}</td></tr>`).join("")
+    ? state.models.map(m => `<tr><td>${esc(m.name)}</td><td class="muted" style="text-align:right">${gb(m.size)}</td><td style="text-align:right;width:1%"><button data-delete-model="${esc(m.name)}" data-size="${gb(m.size)}">Delete</button></td></tr>`).join("")
     : `<tr><td class="muted">No .gguf files yet. Download one below or drop it into ~/.multillm/models.</td></tr>`;
+  $("models-free").textContent = state.models_free != null ? gb(state.models_free) + " free on this disk" : "";
   $("pulls").innerHTML = Object.entries(state.pulls).filter(([, p]) => p.state !== "done").map(([name, p]) =>
-    `<div class="${p.state === "error" ? "err" : "muted"}">${esc(name)}: ${p.state === "error" ? esc(p.error) : (p.total ? Math.round(100 * p.done / p.total) + "% of " + gb(p.total) : gb(p.done))}</div>`).join("");
+    `<div class="${p.state === "error" ? "err" : "muted"}">${esc(name)}: ${p.state === "error" ? esc(p.error) : (p.total ? Math.round(100 * p.done / p.total) + "% of " + gb(p.total) : gb(p.done))} <button data-cancel-pull="${esc(name)}">${p.state === "error" ? "Remove" : "Cancel"}</button></div>`).join("");
 
   const sm = $("split-model"), cur = sm.value;
   sm.innerHTML = state.models.map(m => `<option>${esc(m.name)}</option>`).join("") || "<option value=''>no models</option>";
@@ -723,6 +727,8 @@ document.addEventListener("click", (e) => {
     act("/api/route/start", { node: t.dataset.routeStart, model: sel.value, ctx: 4096 }, "Starting… the device downloads the model if it doesn't have it");
   }
   if (t.dataset.routeStop) act("/api/route/stop", { node: t.dataset.routeStop });
+  if (t.dataset.deleteModel && confirm(`Delete ${t.dataset.deleteModel} (${t.dataset.size}) from the coordinator? This can't be undone; to use it again you'd have to download it again.`)) act("/api/models/delete", { name: t.dataset.deleteModel }, "Deleted " + t.dataset.deleteModel);
+  if (t.dataset.cancelPull && confirm(`Stop downloading ${t.dataset.cancelPull} and delete what's downloaded so far${/-\d{5}-of-\d{5}\.gguf$/.test(t.dataset.cancelPull) ? ", including the model's other parts" : ""}?`)) act("/api/models/delete", { name: t.dataset.cancelPull }, "Download cancelled");
   if (t.dataset.forget) act("/api/nodes/forget", { id: t.dataset.forget });
   if (t.dataset.pause) act("/api/node/pause", { node: t.dataset.pause }, "Paused");
   if (t.dataset.rename) {
@@ -746,6 +752,12 @@ $("pull-form").onsubmit = (e) => { e.preventDefault(); const u = $("pull-url").v
 $("split-start").onclick = () => {
   const nodes = state.nodes.filter(n => n.online && !n.local && splitPick.has(n.id)).map(n => n.id);
   const mode = $("split-mode").value;
+  const asked = { model: $("split-model").value, nodes: [...nodes].sort(), ctx: +$("split-ctx").value, use_local: $("split-local").checked, mode };
+  const run = state.run || {}, up = run.mode === "single" ? run.serve_state === "ready" : state.split.state === "ready";
+  if (up && run.asked && JSON.stringify(run.asked) === JSON.stringify(asked)) {
+    toast(`${asked.model.replace(/\.gguf$/, "")} is already running with these settings, so nothing reloaded. Use it in Chat or Open WebUI.`, 7000);
+    return;
+  }
   act("/api/run/start", { model: $("split-model").value, nodes, ctx: +$("split-ctx").value, use_local: $("split-local").checked, mode },
       mode === "auto" ? "Choosing where to run it…" : "Sending layers to the devices…");
 };

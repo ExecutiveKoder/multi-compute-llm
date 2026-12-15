@@ -173,6 +173,7 @@ class Agent:
             "proto": PROTO, "version": VERSION, "id": self.id, "name": self.name,
             "cluster": self.cluster, "local": self.local, "api_port": self.api_port,
             "system": self.info, "devices": self.devices, "gpu_warning": self.gpu_warning, "llama_version": self.llama_version,
+            "llama_upgrade": getattr(self, "llama_upgrade", ""),
             "addresses": [a for a, _ in interfaces()],  # wired first
             "interfaces": [dict(i, kind=self.link) if self.link and i["kind"] != "other" else i
                            for i in interface_details()],
@@ -462,6 +463,39 @@ class Agent:
         # An NVIDIA driver installed or updated while this agent runs (or one that loads after it at
         # boot) is picked up without a restart or reinstall.
         every(120, self.watch_gpu, self.stop_event)
+        # After an Update brings code that expects a newer llama.cpp, fetch it in the background (the old
+        # one keeps working meanwhile), then switch the worker over once no model is using it.
+        threading.Thread(target=self.upgrade_llama, daemon=True).start()
+
+    def upgrade_llama(self) -> None:
+        backend = runtime.outdated_prebuilt()
+        if not backend:
+            return
+        self.llama_upgrade = f"downloading llama.cpp {runtime.LLAMA_TAG}"
+        for attempt in range(1, 6):
+            try:
+                runtime.install(None if backend == "auto" else backend)
+                break
+            except Exception as error:
+                print(f"[agent] llama.cpp upgrade failed (attempt {attempt}): {error}", flush=True)
+                self.llama_upgrade = f"llama.cpp {runtime.LLAMA_TAG} download failed, retrying: {error}"
+                if self.stop_event.wait(60 * attempt):
+                    return
+        else:
+            return
+        self.llama_version = runtime.version_cached = runtime.version()
+        self.detect_once()
+        self.llama_upgrade = ""
+        print(f"[agent] llama.cpp is now {self.llama_version}", flush=True)
+        while self.rpc.running and not self.stop_event.is_set():
+            if self.rpc_idle():
+                print("[agent] restarting the llama.cpp worker on the new version", flush=True)
+                with self.lock:
+                    self.rpc.stop()
+                if self.rpc_autostart:
+                    self.start_rpc()
+                return
+            self.stop_event.wait(10)
 
     @staticmethod
     def has_gpu(devices: list[dict]) -> bool:

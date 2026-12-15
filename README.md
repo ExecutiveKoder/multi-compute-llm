@@ -165,6 +165,8 @@ dashboard's **Models** box, paste any of these and click **Download**:
 Models split into several files download all their parts.
 - Models are stored on the coordinator only. Each worker receives and caches just its own share.
 - Interrupted downloads resume where they stopped.
+- **Delete** next to a model removes it (and all its parts) from the coordinator; **Cancel** next to a
+  download stops it and deletes what arrived so far. A running model has to be stopped first.
 
 **Choosing a model:** a model needs roughly its file size plus 10–20% in total free memory across the
 machines you use. Mixture-of-experts models ("A3B", "A22B"…) run much faster than dense models of the

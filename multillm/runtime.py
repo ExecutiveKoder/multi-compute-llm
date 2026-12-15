@@ -12,7 +12,7 @@ from pathlib import Path
 from .common import HOME, IS_ANDROID, IS_WINDOWS, config, save_config
 
 # Every device must run the same llama.cpp build: the RPC protocol is version-checked.
-LLAMA_TAG = "b12304"
+LLAMA_TAG = "b13267"  # b13000+ knows Qwen4 (its "qwen4" tokenizer)
 LLAMA_REPO = "https://github.com/ggml-org/llama.cpp.git"
 RELEASES = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}"
 PREBUILT = HOME / "llama" / LLAMA_TAG
@@ -201,6 +201,20 @@ def fetch_release(url: str, dest: Path) -> None:
     result = subprocess.run([curl, "-fL", "--retry", "3", "-o", str(dest), url])
     if result.returncode != 0:
         raise RuntimeError(f"download failed: {url}")
+
+
+def outdated_prebuilt() -> str | None:
+    """When this device runs a prebuilt llama.cpp that isn't the one the cluster now expects, the backend
+    it was installed for ("cuda", "cpu", "auto"...), so it can be upgraded the same way. Else None
+    (up to date, nothing installed, or a self-built/custom llama.cpp we must not replace)."""
+    binary = find("rpc")
+    if not binary:
+        return None
+    parts = Path(binary).resolve().parts
+    root = (HOME / "llama").resolve().parts
+    if parts[:len(root)] != root or len(parts) < len(root) + 2 or parts[len(root)] == LLAMA_TAG:
+        return None
+    return parts[len(root) + 1]
 
 
 def install(backend: str | None) -> None:

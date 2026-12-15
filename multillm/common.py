@@ -42,7 +42,7 @@ def _hide_helper_windows() -> None:
 
 _hide_helper_windows()
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 PROTO = "multillm/1"
 
 HOME = Path(os.environ.get("MULTILLM_HOME", Path.home() / ".multillm")).expanduser()
@@ -337,6 +337,8 @@ def download(url: str, dest: Path, progress: dict, token: str | None = None) -> 
             while chunk := response.read(1 << 20):
                 out.write(chunk)
                 progress["done"] += len(chunk)
+                if progress.get("cancelled"):
+                    raise RuntimeError("download cancelled")
     # A dropped connection can end the stream early without an error. Only a complete file
     # becomes the real one; anything short stays as .part and resumes next time.
     if progress["total"] and part.stat().st_size < progress["total"]:
