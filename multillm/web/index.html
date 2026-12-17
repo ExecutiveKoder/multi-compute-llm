@@ -242,6 +242,7 @@ details summary:hover { color: var(--ink); }
   <a href="#run"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5.5 3.5-5.5 3.5z"/></svg>Run a model<span class="badge" id="nb-run"></span></a>
   <a href="#models"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M4 12l8 4.5 8-4.5M4 16.5L12 21l8-4.5"/></svg>Models<span class="badge" id="nb-models"></span></a>
   <a href="#chat"><svg viewBox="0 0 24 24"><path d="M20 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>Chat</a>
+  <a href="#activity"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Activity<span class="badge" id="nb-activity"></span></a>
   <div class="group">Connect</div>
   <a href="#add"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Add a device</a>
   <a href="#openwebui"><svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg>Open WebUI</a>
@@ -299,8 +300,8 @@ details summary:hover { color: var(--ink); }
         <label class="field grow"><span>How to place it</span>
           <select id="split-mode">
             <option value="auto">Auto: one machine if it fits (fastest), otherwise share across the GPUs</option>
-            <option value="spread">Always share across the ticked GPUs (spreads the load, ~10 words/s max)</option>
             <option value="fastest">Always split, on the fewest, fastest devices</option>
+            <option value="spread">Share across every ticked device (spreads the load, much slower)</option>
           </select></label>
       </div>
       <div class="row" style="margin-top:4px">
@@ -311,6 +312,12 @@ details summary:hover { color: var(--ink); }
       </div>
       <div id="split-status" class="small status-box"></div>
       <details id="events-box" style="margin-top:10px"><summary>Recent events</summary><div id="events" class="small muted"></div></details>
+    </section>
+    <section data-page="activity">
+      <h2>Activity</h2>
+      <div class="small muted">Tokens in (what the model reads: your message, the chat so far and any tool list) and out (what it writes, including thinking). A token is about ¾ of a word.</div>
+      <div class="tiles" id="usage-tiles"></div>
+      <div style="overflow-x:auto"><table id="usage-table" style="white-space:nowrap"></table></div>
     </section>
     <section data-page="openwebui">
       <h2>Use with Open WebUI</h2>
@@ -596,6 +603,12 @@ function nodeCard(n) {
 function render() {
   if (!state) return;
   const online = state.nodes.filter(n => n.online);
+  const was = state.run && state.run.asked;
+  if (!splitPickInit && was) {  // show the settings of what's running, so Start doesn't quietly change them
+    was.nodes.forEach(id => splitPick.add(id)); splitPickInit = true;
+    $("split-mode").value = was.mode; $("split-ctx").value = was.ctx; $("split-local").checked = was.use_local;
+    $("split-model").innerHTML = `<option>${esc(was.model)}</option>`;
+  }
   if (!splitPickInit) { online.filter(n => !n.local).forEach(n => splitPick.add(n.id)); splitPickInit = online.length > 0; }
   const wired = online.filter(n => n.link === "ethernet").length, wifi = online.filter(n => n.link === "wifi").length;
   const freeMem = online.reduce((a, n) => a + (n.system?.ram_free || 0), 0), totalMem = online.reduce((a, n) => a + (n.system?.ram_total || 0), 0);
@@ -610,7 +623,7 @@ function render() {
     ["Devices online", `${online.length}<small> / ${state.nodes.length}</small>`, `${wired} wired · ${wifi} Wi-Fi`],
     ["Free memory", `${(freeMem / 2**30).toFixed(0)}<small> GB</small>`, `of ${(totalMem / 2**30).toFixed(0)} GB across the cluster`],
     ["GPUs", `${gpuCount}`, `${(vram / 1024).toFixed(0)} GB video memory free`],
-    ["Serving", serving.length ? esc(serving[0].split(" · ")[0]) : "—", serving.length ? `${state.requests_served || 0} requests served` : "Start one in Run a model"],
+    ["Serving", serving.length ? esc(serving[0].split(" · ")[0]) : "—", serving.length ? `${num(state.usage.day.in)} tokens in · ${num(state.usage.day.out)} out in 24 h` : "Start one in Run a model"],
   ].map(([k, v, sub]) => `<div class="tile"><div class="k">${k}</div><div class="v" title="${esc(String(v).replace(/<[^>]+>/g, ""))}">${v}</div><div class="s">${sub}</div></div>`).join(""));
   $("hdr-ver").textContent = "";
   $("side-foot").textContent = `multillm ${state.version} · llama.cpp ${state.llama_version || "?"}`;
@@ -820,8 +833,27 @@ $("burger").onclick = () => {
 $("scrim").onclick = () => document.body.classList.remove("side-open");
 showPage();
 
+const num = (n) => n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? (n / 1e3).toFixed(1) + "k" : Number(n).toLocaleString();
+function renderUsage() {
+  const u = state.usage, live = u.recent.filter(e => ["reading", "writing"].includes(e.state)), last = u.recent.find(e => e.out_speed && e.source !== "Background job");
+  badge("nb-activity", live.length ? "live" : "", "good");
+  setHTML("usage-tiles", [
+    ["Tokens in, last 24 h", num(u.day.in), `${num(u.total.in)} in total`],
+    ["Tokens out, last 24 h", num(u.day.out), `${num(u.total.out)} in total`],
+    ["Writing speed", last ? `${last.out_speed}<small> tokens/s</small>` : "—", last ? (last.state === "writing" ? "right now" : "last reply") : "No replies yet"],
+    ["Requests, last 24 h", num(u.day.requests), live.length ? `${live.length} running now` : "None running"],
+  ].map(([k, v, sub]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join(""));
+  const right = (x) => `<td style="text-align:right;padding-left:16px">${x}</td>`;
+  setHTML("usage-table", u.recent.length ? `<tr class="small muted"><td>Time</td><td>From</td><td>Status</td>${right("In")}${right("Already read")}${right("Reading")}${right("Out")}${right("Writing")}${right("Took")}</tr>` +
+    u.recent.map(e => `<tr><td>${new Date(e.at * 1000).toLocaleTimeString()}</td><td title="${esc(e.model)}">${esc(e.source)}</td>
+      <td><span class="chip ${({ reading: "warn", writing: "good", failed: "bad" })[e.state] || ""}">${e.state}</span></td>
+      ${right(num(e.in))}${right(e.in ? num(e.cached) : "—")}${right(e.in_speed ? e.in_speed + " tok/s" : "—")}${right(num(e.out))}${right(e.out_speed ? e.out_speed + " tok/s" : "—")}${right(e.seconds != null ? e.seconds + " s" : "…")}</tr>`).join("")
+    : `<tr><td class="muted">Nothing yet. Requests from Chat, Open WebUI and other apps show up here.</td></tr>`);
+}
+
 function badge(id, text, cls = "") { const el = $(id); if (el && (el.textContent !== text || el.className !== "badge " + cls)) { el.textContent = text; el.className = "badge " + cls; } }
 function renderSide() {
+  renderUsage();
   const online = state.nodes.filter(n => n.online).length;
   badge("nb-devices", `${online}/${state.nodes.length}`);
   const sp = state.split || {}, serving = state.backends.length;

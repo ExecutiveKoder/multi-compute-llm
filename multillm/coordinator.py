@@ -82,6 +82,81 @@ class Node:
                 "last_seen": self.last_seen, "via": sorted(self.via), "error": self.error, **self.status}
 
 
+class Usage:
+    """Tokens in and out: each recent request (live while it runs) and totals kept on disk."""
+
+    def __init__(self):
+        self.path = HOME / "usage.json"
+        self.lock = threading.Lock()
+        self.recent: list[dict] = []
+        try:
+            saved = json.loads(self.path.read_text())
+            self.total, self.hours = saved["total"], saved["hours"]
+        except (OSError, ValueError, KeyError):
+            self.total, self.hours = {"in": 0, "out": 0, "requests": 0}, {}
+
+    def begin(self, raw: bytes, agent: str, model: str) -> dict:
+        try:
+            messages = json.loads(raw).get("messages") or []
+            first = next((m.get("content") for m in messages if m.get("role") == "user"), "")
+        except (ValueError, AttributeError):
+            first = ""
+        background = isinstance(first, str) and first.lstrip().startswith("### Task:")
+        entry = {"at": now(), "model": model, "state": "reading", "in": None, "cached": 0, "out": 0,
+                 "source": "Background job" if background else "Dashboard chat" if "Mozilla" in agent else "App"}
+        with self.lock:
+            self.recent = (self.recent + [entry])[-30:]
+        return entry
+
+    @staticmethod
+    def feed(entry: dict, chunk: bytes, tail: bytes) -> bytes:
+        """Follow a reply as it passes through. Returns the end of it, where llama.cpp puts its counts."""
+        words = chunk.count(b'"delta":{"content":') + chunk.count(b'"delta":{"reasoning_content":') \
+            + chunk.count(b'"delta":{"tool_calls":')
+        if words:
+            if not entry["out"]:
+                entry.update(state="writing", first_at=now())
+            entry["out"] += words
+            spent = now() - entry["first_at"]
+            if spent > 1:
+                entry["out_speed"] = round(entry["out"] / spent, 1)
+        return (tail + chunk)[-65536:]
+
+    def finish(self, entry: dict, tail: bytes, ok: bool) -> None:
+        entry["seconds"] = round(now() - entry["at"], 1)
+        found = re.findall(rb'"timings"\s*:\s*(\{[^{}]*\})', tail)
+        try:
+            t = json.loads(found[-1]) if found else {}
+        except ValueError:
+            t = {}
+        if t:
+            entry["cached"] = int(t.get("cache_n") or 0)
+            entry["in"] = int(t.get("prompt_n") or 0) + entry["cached"]
+            entry["out"] = int(t.get("predicted_n") or 0)
+            entry["in_speed"] = round(t.get("prompt_per_second") or 0, 1)
+            entry["out_speed"] = round(t.get("predicted_per_second") or 0, 1)
+        entry["state"] = "done" if ok and t else "stopped" if not ok else "done"
+        if not entry["out"] and not entry["in"]:
+            return
+        with self.lock:
+            this = int(now() // 3600)
+            self.hours = {h: v for h, v in self.hours.items() if int(h) > this - 24}
+            for sums in (self.total, self.hours.setdefault(str(this), {"in": 0, "out": 0, "requests": 0})):
+                sums["in"] += entry["in"] or 0
+                sums["out"] += entry["out"]
+                sums["requests"] += 1
+            try:
+                self.path.write_text(json.dumps({"total": self.total, "hours": self.hours}))
+            except OSError:
+                pass
+
+    def view(self) -> dict:
+        with self.lock:
+            recent_hours = [v for h, v in self.hours.items() if int(h) > int(now() // 3600) - 24]
+            return {"recent": [dict(e) for e in reversed(self.recent)], "total": dict(self.total),
+                    "day": {k: sum(v[k] for v in recent_hours) for k in ("in", "out", "requests")}}
+
+
 class Coordinator:
     def __init__(self, token: str, port: int = COORD_PORT, models_dirs: list[str] | None = None,
                  with_agent: bool = True, bind: str = "0.0.0.0"):
@@ -112,7 +187,9 @@ class Coordinator:
         # mode "split" = shared across devices (see split_info).
         self.run_info: dict = {"mode": None}
         self.last_rebalance = 0.0
+        self.split_ran_at = 0.0  # when a split model last held memory on the devices
         self.requests_served = 0
+        self.usage = Usage()
 
     # ------------------------------------------------------------ nodes
 
@@ -273,13 +350,19 @@ class Coordinator:
                 return None
         return [(nid, k) for nid, k in counts if nid not in gone]
 
+    @staticmethod
+    def gpu_free_now(node: Node, reported: float) -> float:
+        """A discrete GPU's free memory, capped by the live nvidia-smi figure its agent sends."""
+        live = node.status.get("system", {}).get("gpu_free_mib")
+        return reported if live is None else min(reported, live)
+
     def spare_capacity_mib(self, node: Node) -> float:
         """What an idle device could hold right now (same headroom rules as a normal load)."""
         st, system = node.status, node.status.get("system", {})
         gpus = st.get("devices") or []
         ram_free = system.get("ram_free", 0) / 2**20
         if gpus and system.get("platform") != "darwin":   # NVIDIA etc.: its own video memory
-            return max(g.get("free_mib", 0) for g in gpus) * 0.92 - 384
+            return self.gpu_free_now(node, max(g.get("free_mib", 0) for g in gpus)) * 0.92 - 384
         return ram_free * 0.92 - 384 - (self.reserve_mib(system) if system.get("platform") == "darwin" else 0)
 
     def spare_plan(self, plan: list, gone: set, spares: list[str], per_layer: float) -> list | None:
@@ -422,8 +505,13 @@ class Coordinator:
         if discrete:
             if gpu_free is None:
                 return False, False, 0
-            return gpu_free < self.GPU_LOW_MIB, gpu_free < self.GPU_LOW_MIB / 2, \
-                gpu_free + share - self.GPU_RESERVE_MIB
+            # The model's own buffers (KV cache, compute) fill a GPU's spare memory as it loads, so little
+            # free is normal. Only memory taken since it loaded means another program wants the GPU.
+            base = self.split_info.setdefault("gpu_base", {}).setdefault(node.id, gpu_free)
+            taken = max(0, base - gpu_free)
+            if taken < 256:
+                return False, False, share
+            return gpu_free < self.GPU_LOW_MIB, gpu_free < self.GPU_LOW_MIB / 2, share - taken - 256
         if not system.get("ram_total"):
             return False, False, 0
         free, reserve = system.get("ram_free", 0) / 2**20, self.reserve_mib(system)
@@ -490,6 +578,7 @@ class Coordinator:
                 give[nid] = have - can
         new_plan = self.shrink_plan(plan, info.get("devices", []), give) if plan and give else None
         try:
+            self.split_ran_at = now()
             self.split.stop()
             self.split_info = {"state": "stopped"}
             if new_plan:
@@ -806,6 +895,12 @@ class Coordinator:
         def run():
             info = self.split_info
             try:
+                # The live GPU figure is up to 15 s old, so right after a model stops it still counts that
+                # model's own memory as taken. Let it catch up before placing layers by it.
+                if any(n in self.nodes and self.nodes[n].status.get("system", {}).get("gpu_free_mib") is not None
+                       for n in node_ids):
+                    while (wait := self.split_ran_at + 18 - now()) > 0 and self.split_info is info:
+                        time.sleep(min(1, wait))
                 endpoints: dict[str, str] = {}  # endpoint -> node id
                 for node_id in node_ids:
                     node = self.node(node_id)
@@ -860,6 +955,9 @@ class Coordinator:
                             # A discrete GPU (CUDA/Vulkan) also needs room for llama.cpp's compute buffers
                             # and the desktop. Filling it to the brim crashes its worker mid-load.
                             d["reserve_mib"] = d.get("reserve_mib", 0) + 1536
+                            # On Windows llama.cpp reports nearly the whole card as free even while other
+                            # programs fill it; overfilling it spills into RAM and crawls. nvidia-smi knows.
+                            d["free_mib"] = self.gpu_free_now(node, d["free_mib"])
                         if d["tier"] == 2 or unified:
                             agent_free = (node.status.get("system", {}).get("ram_free") if node else None)
                             if d["link"] == "local" and self.agent:
@@ -1155,6 +1253,9 @@ class Coordinator:
             first = next((m.get("content") for m in messages if m.get("role") == "user"), "")
             if not body.get("tools") and isinstance(first, str) and first.lstrip().startswith("### Task:"):
                 body["id_slot"] = cls.SLOTS - 1
+                # A chat title doesn't need hundreds of words of thinking, written while your answer
+                # shares the same devices and slows to half speed.
+                body["chat_template_kwargs"] = {**(body.get("chat_template_kwargs") or {}), "enable_thinking": False}
                 return json.dumps(body).encode()
         except (ValueError, AttributeError):
             pass
@@ -1316,6 +1417,8 @@ class Coordinator:
         return {ep: nid for ep, nid, ok in results if ok}
 
     def stop_split(self) -> None:
+        if self.split.running:
+            self.split_ran_at = now()
         self.split.stop()
         if self.agent:
             self.agent.rpc.stop()  # the coordinator's own CPU worker, if it was used
@@ -1350,7 +1453,7 @@ class Coordinator:
         if system.get("platform") == "darwin":  # unified memory: what the Mac really has free
             usable = min(max(g["free_mib"] for g in gpus), system.get("ram_free", 0) / 2**20) - self.reserve_mib(system)
         else:
-            usable = max(g["free_mib"] for g in gpus) * 0.92 - 384
+            usable = self.gpu_free_now(node, max(g["free_mib"] for g in gpus)) * 0.92 - 384
         has_copy = any(m.get("name") == model for m in st.get("models", []))
         if not has_copy and system.get("disk_free", 0) < size * 1.05 + 2 * 2**30:
             return 0
@@ -1588,7 +1691,7 @@ class Coordinator:
             "events": self.events[-15:],
             "backends": [{k: v for k, v in b.items() if k != "auth"} | {"inflight": self.inflight.get(b["key"], 0)}
                          for b in self.backends()],
-            "requests_served": self.requests_served,
+            "requests_served": self.requests_served, "usage": self.usage.view(),
             "searxng": getattr(self, "searxng", None) or ({"url": config().get("searxng_url")} if config().get("searxng_url") else None),
         }
         if reveal:
@@ -1819,6 +1922,7 @@ class Coordinator:
                 if not candidates:
                     return self.error("No model is running. Start one from the Multi-Compute LLM dashboard.", 503)
                 last_error = ""
+                entry = coord.usage.begin(raw, self.headers.get("User-Agent", ""), candidates[0]["model"])
                 for backend in candidates:
                     key = backend["key"]
                     coord.inflight[key] = coord.inflight.get(key, 0) + 1
@@ -1834,6 +1938,7 @@ class Coordinator:
                         last_error = f"{backend['name']}: {error}"
                         coord.inflight[key] -= 1
                         continue
+                    tail, ok = b"", False
                     try:
                         self.send_response(response.status)
                         self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
@@ -1841,15 +1946,19 @@ class Coordinator:
                         self.send_header("Access-Control-Allow-Origin", "*")
                         self.end_headers()
                         while chunk := response.read1(65536):
+                            tail = coord.usage.feed(entry, chunk, tail)
                             self.wfile.write(chunk)
                             self.wfile.flush()
                         coord.requests_served += 1
+                        ok = True
                     except (BrokenPipeError, ConnectionResetError):
                         pass
                     finally:
                         coord.inflight[key] -= 1
+                        coord.usage.finish(entry, tail, ok)
                         conn.close()
                     return
+                entry["state"] = "failed"
                 self.error(f"all backends failed ({last_error})", 502)
 
         return Handler

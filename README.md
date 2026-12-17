@@ -272,6 +272,7 @@ Measured on a home cluster (gigabit Ethernet, one Mac on Wi-Fi):
 |---|---|
 | Take a device out of the cluster for a while | **Pause** on its card. It frees its memory and takes no work, even after a reboot, until you **Resume** it. |
 | Keep a device out of one model | Untick its checkbox before **Start**. |
+| See tokens in and out | The **Activity** page: live and recent requests, reading and writing speed, totals. |
 | Update a device | **Update** on its card. It downloads the coordinator's version and restarts in a few seconds. |
 | Stop or remove a device's service | On the device: `python3 -m multillm service stop` / `start` / `status` / `uninstall`. |
 | Rename a device | **✎** next to its name. The name shows everywhere on the dashboard; leave it empty to go back to the device's own name. |
